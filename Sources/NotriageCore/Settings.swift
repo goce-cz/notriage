@@ -14,11 +14,14 @@ public struct Settings: Codable, Equatable, Sendable {
     public var notifications = Notifications()
     public var ai = AI()
     public var timeline = Timeline()
+    public var shortcuts = Shortcuts()
 
     public init(rules: Rules = .init(), wake: Wake = .init(), done: Done = .init(), snooze: Snooze = .init(),
-                sync: Sync = .init(), notifications: Notifications = .init(), ai: AI = .init(), timeline: Timeline = .init()) {
+                sync: Sync = .init(), notifications: Notifications = .init(), ai: AI = .init(), timeline: Timeline = .init(),
+                shortcuts: Shortcuts = .init()) {
         self.rules = rules; self.wake = wake; self.done = done; self.snooze = snooze
         self.sync = sync; self.notifications = notifications; self.ai = ai; self.timeline = timeline
+        self.shortcuts = shortcuts
     }
 
     public init(from decoder: Decoder) throws {
@@ -32,6 +35,7 @@ public struct Settings: Codable, Equatable, Sendable {
         notifications = try c.value(.notifications, d.notifications)
         ai = try c.value(.ai, d.ai)
         timeline = try c.value(.timeline, d.timeline)
+        shortcuts = try c.value(.shortcuts, d.shortcuts)
     }
 
     private enum Defaults { static let value = Settings() }
@@ -189,6 +193,42 @@ public struct Settings: Codable, Equatable, Sendable {
         public init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             ownActivity = try c.value(.ownActivity, Timeline().ownActivity)
+        }
+    }
+
+    // MARK: Shortcuts
+
+    public struct Shortcuts: Codable, Equatable, Sendable {
+        /// The global shortcut that opens and closes the panel; nil = none. Stored as
+        /// `{"key": 45, "modifiers": ["control", "option"]}`, or the string `"none"`. Missing or null: the default
+        /// (Control+Option+N). Any other value (another string, a key outside 0...127, an unknown modifier) makes the
+        /// file invalid, like any other wrong value.
+        public var togglePanel: KeyShortcut? = .defaultTogglePanel
+
+        public static let noneValue = "none"
+
+        public init() {}
+
+        private enum CodingKeys: String, CodingKey { case togglePanel }
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            if (try? c.decodeNil(forKey: .togglePanel)) ?? true {
+                togglePanel = Shortcuts().togglePanel   // missing or null
+            } else if let text = try? c.decode(String.self, forKey: .togglePanel) {
+                guard text == Shortcuts.noneValue else {
+                    throw DecodingError.dataCorruptedError(forKey: .togglePanel, in: c,
+                                                           debugDescription: "should be {\"key\": …, \"modifiers\": […]} or \"none\"")
+                }
+                togglePanel = nil
+            } else {
+                togglePanel = try c.decode(KeyShortcut.self, forKey: .togglePanel)
+            }
+        }
+
+        public func encode(to encoder: Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            if let togglePanel { try c.encode(togglePanel, forKey: .togglePanel) } else { try c.encode(Shortcuts.noneValue, forKey: .togglePanel) }
         }
     }
 

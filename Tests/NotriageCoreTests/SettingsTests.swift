@@ -38,6 +38,7 @@ let coreTeam = [core.key: [me, "alice", "bob"]]
     #expect(!s.notifications.bannersEnabled)
     #expect(s.ai.provider == .off && s.ai.model == nil && !s.ai.isEnabled)
     #expect(s.ai.startHereSummary && s.ai.entrySummaries && s.ai.setAsideUnimportant && !s.ai.setupPromptDismissed)
+    #expect(s.shortcuts.togglePanel == .defaultTogglePanel)
 }
 
 @Test func savedSyncIntervalKeepsItsValue() throws {
@@ -302,6 +303,7 @@ func decodeInvalidThrows(_ json: String) {
     s.sync.intervalSeconds = 600; s.notifications.bannersEnabled = true
     s.ai.provider = .codexCLI; s.ai.model = "o3"; s.ai.entrySummaries = false; s.ai.setupPromptDismissed = true
     s.timeline.ownActivity = .hidden
+    s.shortcuts.togglePanel = KeyShortcut(key: 96, modifiers: [.command, .shift])
     #expect(try SettingsStore.decode(SettingsStore.encode(s)) == s)
     let text = String(decoding: try SettingsStore.encode(s), as: UTF8.self)
     #expect(text.contains("\n  \"ai\" : {"))  // pretty-printed, readable by hand

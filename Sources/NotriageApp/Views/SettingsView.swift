@@ -386,12 +386,7 @@ private struct GeneralSection: View {
             }
             ToggleRow("Show banners", "One new review request or mention shows its content; several at once show a count.",
                       c.binding(\.notifications.bannersEnabled))
-            LabeledContent {
-                Text(HotKeyConfig.display).monospaced().foregroundStyle(.secondary)
-            } label: {
-                Text("Global shortcut")
-                Text("Opens and closes the panel. It cannot be changed yet.")
-            }
+            ShortcutRow(c: c)
         }
         Section("Timeline") {
             Picker(selection: c.binding(\.timeline.ownActivity)) {
@@ -419,6 +414,69 @@ private struct GeneralSection: View {
                     Spacer()
                 }
             }
+        }
+    }
+}
+
+/// The panel's global shortcut: the recorder field, a clear button and Reset, and one line when something is wrong
+/// (another app owns the combination, or the key pressed while recording is not allowed).
+private struct ShortcutRow: View {
+    let c: SettingsController
+    @State private var recording = false
+    @State private var rejection: String?
+
+    var body: some View {
+        let shortcut = c.settings.shortcuts.togglePanel
+        let isRecording = recording || c.previewRecording
+        let line = isRecording ? (rejection ?? c.previewRejection) : c.hotKey.warning
+        LabeledContent {
+            VStack(alignment: .trailing, spacing: 5) {
+                HStack(spacing: 6) {
+                    ShortcutRecorder(text: ShortcutKeys.display(shortcut), isPlaceholder: shortcut == nil,
+                                     previewRecording: c.previewRecording,
+                                     onRecordingChange: recordingChanged, onOutcome: outcome)
+                        .frame(width: 130, height: 22)
+                        .help(isRecording ? "Press the new shortcut. Esc cancels, Delete removes it." : "Click to record a new shortcut")
+                    Button { c.update { $0.shortcuts.togglePanel = nil } } label: {
+                        Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(shortcut == nil || isRecording)
+                    .help("No global shortcut")
+                    Button("Reset") { c.update { $0.shortcuts.togglePanel = .defaultTogglePanel } }
+                        .disabled(shortcut == .defaultTogglePanel || isRecording)
+                        .help("Back to \(ShortcutKeys.display(.defaultTogglePanel))")
+                }
+                if let line {
+                    Label {
+                        Text(line)
+                    } icon: {
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.yellow)
+                    }
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                }
+            }
+        } label: {
+            Text("Global shortcut")
+            Text(shortcut == nil ? "None: open the panel from the menu bar." : "Opens and closes the panel from any app.")
+        }
+    }
+
+    /// While recording, the current global shortcut is off, so pressing it records instead of toggling the panel.
+    private func recordingChanged(_ on: Bool) {
+        recording = on
+        rejection = nil
+        if on { c.hotKey.suspend() } else { c.hotKey.resume() }
+    }
+
+    private func outcome(_ o: ShortcutRecording.Outcome) {
+        switch o {
+        case .record(let s): c.update { $0.shortcuts.togglePanel = s }
+        case .clear: c.update { $0.shortcuts.togglePanel = nil }
+        case .reject(let p): rejection = p.message
+        case .cancel, .ignore: break
         }
     }
 }

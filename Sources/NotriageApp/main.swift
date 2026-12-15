@@ -10,6 +10,7 @@ import AppKit
 //   NotriageApp --render <file.png> [--live] [--tab name] [--dark|--light] [--snoozing N] [--done-pending] [--drag DX] [--select N] [--expand] [--toast text]
 //                            draw the panel with demo data to a PNG and exit
 //   NotriageApp --render-settings <file.png> [--section name] [--dark|--light] [--window] [--load-error] [--changed]
+//                            [--recording] [--hotkey-rejected] [--hotkey-failed] [--hotkey-none]
 //                            draw the settings window's panes to PNGs and exit (see SettingsRender.swift)
 //   NotriageApp --selfcheck  run the key handling, state and settings checks and exit
 //   NotriageApp --notification-status   print what the system allows for banners (asks nothing) and exit;

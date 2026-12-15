@@ -26,6 +26,7 @@ enum SelfCheck {
         ownActivity()
         syncing()
         settingsChecks()
+        hotKeyChecks()
         aiChecks()
         notifierChecks()
         print(failures == 0 ? "selfcheck: all \(checks) passed" : "selfcheck: \(failures) failed")

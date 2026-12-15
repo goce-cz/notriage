@@ -44,7 +44,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var timerInterval: Int?
     private var statusItem: NSStatusItem?
     private let panel = FloatingPanel()
-    private var hotKey: HotKey?
     private var timer: Timer?
     private var clickMonitor: Any?
     private var lastClosed = Date.distantPast
@@ -104,8 +103,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // "Dismiss" on the AI setup line goes through the settings controller, so it is saved like any other change.
         model.editSettings = { [weak self] mutate in self?.settings.update(mutate) }
         model.onCountChange = { [weak self] n in self?.updateStatus(count: n) }
-        hotKey = HotKey { [weak self] in self?.togglePanel() }
-        if hotKey == nil { NSLog("Notriage: could not register the hotkey \(HotKeyConfig.display)") }
+        setUpHotKey(registrar: CarbonHotKeyRegistrar())
         if let error = settings.loadError { NSLog("Notriage: settings.json could not be read: %@. Using defaults.", error) }
         model.refresh()
         scheduleRefreshTimer()
@@ -123,6 +121,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if !isDemo, !model.keysWithoutTimeline(appeared).isEmpty { model.refresh() }
         if old.sync.clampedIntervalSeconds != new.sync.clampedIntervalSeconds { scheduleRefreshTimer() }
         if old.notifications.bannersEnabled != new.notifications.bannersEnabled { notifier.setEnabled(new.notifications.bannersEnabled) }
+        if old.shortcuts != new.shortcuts {
+            // Unregisters the old shortcut and registers the new one now (or when recording ends, if the field is recording).
+            settings.hotKey.apply(new.shortcuts.togglePanel)
+            updateToolTip()
+        }
+    }
+
+    /// The global shortcut, registered through `registrar` (Carbon in the app; a fake in the self check).
+    func setUpHotKey(registrar: HotKeyRegistrar) {
+        let controller = HotKeyController(registrar: registrar, action: { [weak self] in self?.togglePanel() })
+        settings.hotKey = controller
+        controller.apply(settings.settings.shortcuts.togglePanel)
+        updateToolTip()
+    }
+
+    private func updateToolTip() {
+        let shortcut = settings.settings.shortcuts.togglePanel
+        statusItem?.button?.toolTip = shortcut == nil ? "Notriage" : "Notriage (\(ShortcutKeys.display(shortcut)))"
     }
 
     /// The refresh timer at `settings.sync.clampedIntervalSeconds` (demo mode has none).
@@ -155,9 +171,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             button.target = self
             button.action = #selector(statusItemClicked(_:))
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
-            button.toolTip = "Notriage (\(HotKeyConfig.display))"
         }
         statusItem = item
+        updateToolTip()
         updateStatus(count: 0)
     }
 

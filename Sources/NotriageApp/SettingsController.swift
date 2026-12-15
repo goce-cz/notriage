@@ -22,6 +22,13 @@ final class SettingsController {
     @ObservationIgnored let store: SettingsStore?
     /// Model names the AI pane's model box offers (Codex's come from the CLI).
     @ObservationIgnored var models = ModelLists()
+    /// The panel's global shortcut as registered (the General pane shows its warning and suspends it while recording).
+    /// Registers nothing until the app sets up the real one (`AppDelegate.setUpHotKey`).
+    var hotKey = HotKeyController(registrar: InertHotKeyRegistrar())
+    /// For `--render-settings --recording` only: the shortcut field draws as if recording (nothing is suspended).
+    @ObservationIgnored var previewRecording = false
+    /// For `--render-settings --hotkey-rejected` only: the line shown for a refused key press while recording.
+    @ObservationIgnored var previewRejection: String?
     /// Called after every change with (old, new).
     @ObservationIgnored var onChange: (Settings, Settings) -> Void = { _, _ in }
     @ObservationIgnored private var pendingSave: Task<Void, Never>?

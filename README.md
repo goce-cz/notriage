@@ -14,8 +14,9 @@ open notriage/dist/Notriage.app
 ```
 
 A prebuilt app for Apple silicon Macs is in `dist/`. It lives in the menu bar: click its item or press
-Control+Option+N to open the panel. Right-click the item for Refresh, Settings… and Quit (Cmd+, in the panel
-also opens Settings). Settings are saved as JSON in `~/Library/Application Support/Notriage/settings.json`;
+Control+Option+N (the default global shortcut; change or turn it off in Settings, General) to open the panel.
+Right-click the item for Refresh, Settings… and Quit (Cmd+, in the panel also opens Settings). Settings are
+saved as JSON in `~/Library/Application Support/Notriage/settings.json`;
 `--settings <path>` or the `NOTRIAGE_SETTINGS` environment variable points the app at another file, and `--demo`
 keeps settings in memory only.
 

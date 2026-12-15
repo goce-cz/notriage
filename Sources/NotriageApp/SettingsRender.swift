@@ -15,6 +15,9 @@ import NotriageCore
 /// - `--load-error`: with the "could not be read" notice. `--changed`: non-default values (dependent controls
 ///   disabled, a custom refresh interval, a passed and a duplicate snooze option, an AI provider, own activity hidden).
 /// - `--settings <path>`: read that settings file instead (read only), e.g. to show the file path line or a real load error.
+/// - The General pane's shortcut field: `--recording` draws it recording; `--hotkey-rejected` adds the line for a refused
+///   key press; `--hotkey-failed` registers through a fake that refuses (the "another app" line); `--hotkey-none` stores
+///   no shortcut. Nothing global is ever registered by a render.
 @MainActor
 enum SettingsRenderer {
     static let paneWidth: CGFloat = 560
@@ -25,7 +28,7 @@ enum SettingsRenderer {
             return args[i + 1]
         }
         guard let out = value("--render-settings") else {
-            FileHandle.standardError.write(Data("usage: --render-settings <file.png> [--section name] [--dark|--light] [--window] [--load-error] [--changed]\n".utf8))
+            FileHandle.standardError.write(Data("usage: --render-settings <file.png> [--section name] [--dark|--light] [--window] [--load-error] [--changed] [--recording] [--hotkey-rejected] [--hotkey-failed] [--hotkey-none]\n".utf8))
             return 2
         }
         _ = NSApplication.shared
@@ -49,11 +52,16 @@ enum SettingsRenderer {
             settings.ai.provider = .codexCLI
             settings.ai.model = "gpt-6-luna"
         }
+        if args.contains("--hotkey-none") { settings.shortcuts.togglePanel = nil }
         let controller = value("--settings").map { SettingsController(store: SettingsStore(url: URL(fileURLWithPath: $0))) }
             ?? SettingsController(inMemory: settings)
         // Renders never run a CLI: a fixed Codex list.
         controller.models = ModelLists(codex: [AIModelChoice(value: "gpt-6.3-astra", name: "GPT-6.3-Astra"),
                                                AIModelChoice(value: "gpt-6-luna", name: "GPT-6-Luna")])
+        controller.hotKey = HotKeyController(registrar: InertHotKeyRegistrar(fails: args.contains("--hotkey-failed")))
+        controller.hotKey.apply(controller.settings.shortcuts.togglePanel)
+        controller.previewRecording = args.contains("--recording") || args.contains("--hotkey-rejected")
+        if args.contains("--hotkey-rejected") { controller.previewRejection = KeyShortcut.Problem.needsModifier.message }
         if args.contains("--load-error") {
             controller.simulateLoadError("rules.hideOthersDrafts should be true or false")
         }
