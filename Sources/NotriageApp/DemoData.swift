@@ -45,6 +45,19 @@ enum DemoData {
                  updatedAt: at(0, "12:30"), requestedTeams: [frontend], reviewRequests: [ReviewRequest(team: frontend, at: at(0, "12:30"))]),
             Item(repo: "acme/api", number: 911, title: "Split the invoice worker into two queues", url: url("acme/api", 911), author: "dkovar",
                  updatedAt: at(1, "17:45"), checks: .success, requestedTeams: [platform], reviewRequests: [ReviewRequest(team: platform, at: at(1, "15:20"))]),
+            // Team: a stack of three pull requests (one "Start here" line covers all three, bottom first).
+            Item(repo: "acme/web", number: 1506, title: "Extract checkout validation into a hook", url: url("acme/web", 1506), author: "mkral",
+                 updatedAt: at(0, "09:40"), checks: .success, requestedTeams: [frontend], reviewRequests: [ReviewRequest(team: frontend, at: at(0, "09:40"))]),
+            Item(repo: "acme/web", number: 1507, title: "Share the validation hook with the address form", url: url("acme/web", 1507), author: "mkral",
+                 updatedAt: at(0, "09:42"), checks: .success, requestedTeams: [frontend], reviewRequests: [ReviewRequest(team: frontend, at: at(0, "09:42"))]),
+            Item(repo: "acme/web", number: 1508, title: "Remove the old checkout validators", url: url("acme/web", 1508), author: "mkral",
+                 updatedAt: at(0, "09:45"), checks: .success, requestedTeams: [frontend], reviewRequests: [ReviewRequest(team: frontend, at: at(0, "09:45"))]),
+            // Set aside by the demo insights (see `insights`): they are in the tabs when AI is off.
+            Item(repo: "acme/web", number: 1444, title: "Bump eslint from 9.14 to 9.15", url: url("acme/web", 1444), author: "dependabot",
+                 updatedAt: at(0, "07:55"), checks: .success, requestedTeams: [frontend], reviewRequests: [ReviewRequest(team: frontend, at: at(3, "07:00"))]),
+            Item(repo: "acme/api", number: 870, title: "Refactor billing retries", url: url("acme/api", 870), author: "dkovar",
+                 updatedAt: at(0, "06:30"), assignees: [viewer], reviewDecision: .approved, checks: .success,
+                 reviews: [Review(author: viewer, state: .approved, submittedAt: at(1, "14:00"))]),
             // Your PRs
             Item(repo: "acme/api", number: 897, title: "Idempotency keys for payment webhooks", url: url("acme/api", 897), author: viewer,
                  updatedAt: at(0, "12:07"), reviewDecision: .changesRequested, checks: .success, mergeable: true,
@@ -66,6 +79,12 @@ enum DemoData {
                     isDirect: true, author: "rsvoboda", updatedAt: at(0, "08:20")),
             Mention(repo: "acme/infra", number: 320, title: "Rotate staging database credentials", url: url("acme/infra", 320, pr: false),
                     isDirect: false, author: "jsoukup", updatedAt: at(1, "15:40")),
+            Mention(repo: "acme/infra", number: 298, title: "Terraform plan drift report", url: url("acme/infra", 298, pr: false),
+                    isDirect: false, author: "drift-bot", updatedAt: at(0, "07:00")),
+            Mention(repo: "acme/web", number: 1431, title: "Storybook upgrade", url: url("acme/web", 1431),
+                    isDirect: true, author: "pvesela", updatedAt: at(0, "10:50")),
+            Mention(repo: "acme/docs", number: 205, title: "Fix typos in onboarding", url: url("acme/docs", 205),
+                    isDirect: true, author: "rsvoboda", updatedAt: at(1, "12:00")),
         ]
         let members = [platform.key: [viewer, "jsoukup", "lhorak"], frontend.key: [viewer, "pvesela", "mkral"]]
         return Snapshot(viewer: viewer, items: items, mentions: mentions, teamMembers: members, fetchedAt: now)
@@ -163,10 +182,41 @@ enum DemoData {
             "acme/docs#212": [
                 ev("i1", .comment, "rsvoboda", 0, "08:20", body: "@you can you confirm the default is 90 days and not 30?"),
             ],
+            "acme/web#1506": [ev("s1", .reviewRequested, "mkral", 0, "09:40", detail: "@acme/frontend")],
+            "acme/web#1507": [ev("s2", .reviewRequested, "mkral", 0, "09:42", detail: "@acme/frontend")],
+            "acme/web#1508": [ev("s3", .reviewRequested, "mkral", 0, "09:45", detail: "@acme/frontend")],
+            "acme/web#1444": [ev("l1", .pushed, "dependabot", 0, "07:55", detail: "force-pushed")],
+            "acme/api#870": [ev("l2", .ciPassed, "ghost", 0, "06:30")],
+            "acme/infra#298": [ev("l3", .comment, "drift-bot", 0, "07:00", body: "No drift detected in 14 workspaces. cc @acme/platform")],
+            "acme/web#1431": [ev("l4", .comment, "pvesela", 0, "10:50", body: "Thanks @you, merged with your suggestion.")],
+            "acme/docs#205": [ev("l5", .comment, "rsvoboda", 1, "12:00", body: "Typos only. Thanks to @you for the original guide.")],
             "acme/infra#320": [
                 ev("k1", .comment, "jsoukup", 1, "15:40", body: "@acme/platform heads-up: staging credentials rotate on Thursday at 10:00. Anything that caches them needs a restart."),
             ],
         ]
+    }
+
+    /// What a model might say about the demo data, as in the mock's SUMMARY and LOW: three "Start here" lines
+    /// (one covering the stack of three pull requests), one sentence on the long thread, five entries set aside.
+    static var insights: AIInsights {
+        AIInsights(
+            startHere: [
+                StartHereLine(text: "Re-review #1482. mkral addressed both of your points.", keys: ["acme/web#1482"]),
+                StartHereLine(text: "Answer lhorak on #897. He wants the provider event id in the key.", keys: ["acme/api#897"]),
+                StartHereLine(text: "Review mkral's checkout stack, bottom first. Three small steps, all green.",
+                              keys: ["acme/web#1506", "acme/web#1507", "acme/web#1508"]),
+            ],
+            entrySummaries: [
+                "acme/api#902": "Agreed on per-token limits with a default of 10 a minute. One question is waiting for you: should the TTL come from config?",
+            ],
+            setAside: [
+                "acme/web#1444": "Bot rebased it, nothing asked of you",
+                "acme/api#870": "CI passed again on a PR you approved",
+                "acme/infra#298": "Bot comment on a thread you follow",
+                "acme/web#1431": "A thank-you after your review",
+                "acme/docs#205": "Typo fixes, you were only thanked",
+            ],
+            generatedAt: now)
     }
 
     /// A deploy bot's comment, as GitHub sends it: HTML comments, a table, an image, a <details> block.

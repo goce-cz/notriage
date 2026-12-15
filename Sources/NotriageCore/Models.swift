@@ -58,16 +58,22 @@ public struct Item: Codable, Equatable, Sendable {
     public var reviewRequests: [ReviewRequest] // request events, oldest first
     public var reviews: [Review]         // submitted reviews, oldest first
     public var threads: [ReviewThread]
+    // Pull requests only; nil for issues and for items cached before these fields existed.
+    public var headRefName: String?      // the PR's branch, e.g. "feature/a"
+    public var baseRefName: String?      // the branch it merges into, e.g. "main"
+    public var headRepo: String?         // "owner/name" of the head repository; differs from `repo` for forks, nil when unknown
 
     public init(repo: String, number: Int, title: String, url: String, author: String, isPullRequest: Bool = true, isDraft: Bool = false,
                 updatedAt: Date, assignees: [String] = [], reviewDecision: ReviewDecision? = nil, checks: CheckState? = nil, mergeable: Bool? = nil,
                 autoMergeEnabled: Bool = false, requestedUsers: [String] = [], requestedTeams: [TeamRef] = [], reviewRequests: [ReviewRequest] = [],
-                reviews: [Review] = [], threads: [ReviewThread] = []) {
+                reviews: [Review] = [], threads: [ReviewThread] = [],
+                headRefName: String? = nil, baseRefName: String? = nil, headRepo: String? = nil) {
         self.repo = repo; self.number = number; self.title = title; self.url = url; self.author = author
         self.isPullRequest = isPullRequest; self.isDraft = isDraft; self.updatedAt = updatedAt; self.assignees = assignees
         self.reviewDecision = reviewDecision; self.checks = checks; self.mergeable = mergeable; self.autoMergeEnabled = autoMergeEnabled
         self.requestedUsers = requestedUsers; self.requestedTeams = requestedTeams; self.reviewRequests = reviewRequests
         self.reviews = reviews; self.threads = threads
+        self.headRefName = headRefName; self.baseRefName = baseRefName; self.headRepo = headRepo
     }
     public var ref: String { "\(repo) #\(number)" }
 }

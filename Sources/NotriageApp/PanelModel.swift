@@ -18,12 +18,14 @@ enum TimelineRow: Identifiable {
 /// The timeline part of an entry as drawn, top to bottom: `above` (what happened up to the last done: an
 /// "N earlier events" row, or those events dimmed once expanded), the "New since" divider, then `rows`.
 struct EntryTimeline {
+    /// The model's one sentence about a long thread, drawn first ("AI summary"); stays on top when expanded.
+    var aiSummary: String?
     var above: [TimelineRow] = []
     var since: String?
     var rows: [TimelineRow]
     /// Something is hidden, or was hidden and is now shown: Space or a click toggles it.
     var collapsible: Bool
-    var isEmpty: Bool { above.isEmpty && rows.isEmpty }
+    var isEmpty: Bool { aiSummary == nil && above.isEmpty && rows.isEmpty }
 }
 
 /// The panel's state: data, what is hidden, selection, snooze step, toast and undo.
@@ -41,7 +43,23 @@ final class PanelModel {
     static let keepLatest = 3
 
     private(set) var data: PanelData?
+    /// The tabs as shown: after snooze and done, without the entries the model set aside.
     private(set) var visible: [TriageTab: [Entry]] = [:]
+    /// After snooze and done, before setting aside: what the model is shown.
+    private(set) var unfiltered: [TriageTab: [Entry]] = [:]
+
+    // AI: the last insights received (kept while a newer generation runs), and what is shown of them.
+    private(set) var insights: AIInsights?
+    /// A generation is running (a very quiet sign next to the AI mark).
+    private(set) var aiBusy = false
+    /// "claude exited with status 1": the last generation failed (one quiet line). Cleared by the next success.
+    private(set) var aiError: String?
+    /// "Start here" lines with at least one visible entry, at most three.
+    private(set) var startHere: [ShownStartHere] = []
+    /// Entries set aside as unimportant, in tab then display order, each once.
+    private(set) var setAside: [SetAsideEntry] = []
+    /// Set-aside entries the user sent back to their tab ("R"), until they are next marked done.
+    private(set) var overruled: Set<String> = []
     private(set) var states: [String: ItemState] = [:]
     private(set) var options: [SnoozeOption] = []
     private(set) var errorText: String?
@@ -71,6 +89,8 @@ final class PanelModel {
         var states: [ItemState]
         var tab: TriageTab?
         var selected: String?
+        /// Overrules ("Return to tab") the done dropped; undo brings them back.
+        var overrules: Set<String> = []
     }
     private var undoStack: [UndoStep] = []
 
@@ -78,6 +98,19 @@ final class PanelModel {
     @ObservationIgnored private let source: PanelDataSource
     @ObservationIgnored private let hide: HideFunction
     @ObservationIgnored private let makeOptions: (Date, Settings.Snooze) -> [SnoozeOption]
+    @ObservationIgnored private let insightsSource: InsightsSource
+    @ObservationIgnored private let overruleStore: OverruleStore
+    /// Counts successful loads (part of what a generation was asked for).
+    @ObservationIgnored private var loadID = 0
+    /// The request of the insights shown, of the generation running, and of the last failure.
+    @ObservationIgnored private(set) var appliedRequest: InsightsRequest?
+    @ObservationIgnored private(set) var runningRequest: InsightsRequest?
+    @ObservationIgnored private(set) var failedRequest: InsightsRequest?
+    @ObservationIgnored private var debounce: Task<Void, Never>?
+    /// After a done or snooze, wait this long for more before asking again (a load asks at once).
+    @ObservationIgnored var insightsDebounce: Double = 1.5
+    /// Starts a generation off the main thread and reports back through `receiveInsights`. Replaced by the self check.
+    @ObservationIgnored var startGeneration: ((AIInput, InsightsRequest) -> Void)?
     /// The current settings: rules for triage, wake and done for hiding, the snooze presets.
     private(set) var settings: Settings
     @ObservationIgnored let clock: () -> Date
@@ -88,8 +121,12 @@ final class PanelModel {
 
     init(source: PanelDataSource, store: StateStore, hide: @escaping HideFunction,
          options: @escaping (Date, Settings.Snooze) -> [SnoozeOption] = { snoozeOptions($1, now: $0) },
-         settings: Settings = Settings(), clock: @escaping () -> Date = Date.init, storeError: String? = nil) {
+         settings: Settings = Settings(), clock: @escaping () -> Date = Date.init, storeError: String? = nil,
+         insights: InsightsSource = LiveInsightsSource(), overrules: OverruleStore = InMemoryOverruleStore()) {
         self.source = source
+        self.insightsSource = insights
+        self.overruleStore = overrules
+        self.overruled = overrules.load()
         self.settings = settings
         self.store = store
         self.hide = hide
@@ -108,8 +145,9 @@ final class PanelModel {
     func entries(_ tab: TriageTab) -> [Entry] { visible[tab] ?? [] }
     var optionLabels: [String] { options.map(\.label) }
 
-    /// Every tab is empty (after a load): the panel shows the global "All done" state instead of the per-tab one.
-    var isAllClear: Bool { data != nil && totalCount == 0 }
+    /// Every tab is empty and nothing is set aside (after a load): the panel shows the global "All done" state
+    /// instead of the per-tab one. With set-aside entries it shows "Nothing here" and the set-aside row.
+    var isAllClear: Bool { data != nil && totalCount == 0 && setAside.isEmpty }
 
     /// No data yet (the first load is running, or failed and will be retried): the panel shows a quiet
     /// "Syncing…" state instead of "All done" or "Nothing here", and the menu bar shows no count.
@@ -179,16 +217,19 @@ final class PanelModel {
         let fmt = timeFormat
         let since = (doneAt != nil && !new.isEmpty) ? doneAt.map { "New since \(fmt.clock($0))" } : nil
         let collapsible = !old.isEmpty || new.count > Self.collapseAbove
+        let summary = entrySummary(entry.key)
         if ui.expanded.contains(entry.key) && collapsible {
-            return EntryTimeline(above: old.map { .event($0) }, since: since, rows: new.map { .event($0) }, collapsible: true)
+            return EntryTimeline(aiSummary: summary, above: old.map { .event($0) }, since: since, rows: new.map { .event($0) }, collapsible: true)
         }
         let above: [TimelineRow] = old.isEmpty ? [] : [Self.earlierRow(old, fmt)]
         guard new.count > Self.collapseAbove else {
-            return EntryTimeline(above: above, since: since, rows: new.map { .event($0) }, collapsible: collapsible)
+            return EntryTimeline(aiSummary: summary, above: above, since: since, rows: new.map { .event($0) }, collapsible: collapsible)
         }
-        let hidden = Array(new.dropLast(Self.keepLatest))
-        return EntryTimeline(above: above, since: since,
-                             rows: [Self.earlierRow(hidden, fmt)] + new.suffix(Self.keepLatest).map { .event($0) }, collapsible: true)
+        // With the model's sentence on top, it stands for the pile: only the latest event stays (as in the mock).
+        let keep = summary == nil ? Self.keepLatest : 1
+        let hidden = Array(new.dropLast(keep))
+        return EntryTimeline(aiSummary: summary, above: above, since: since,
+                             rows: [Self.earlierRow(hidden, fmt)] + new.suffix(keep).map { .event($0) }, collapsible: true)
     }
 
     /// "4 earlier events · Mon 11:02 to today 11:50", "1 earlier event · 3 Dec".
@@ -204,7 +245,8 @@ final class PanelModel {
     var navContext: NavContext {
         var collapsible = Set<String>()
         for e in entries(ui.tab) where hasHidden(e.key) { collapsible.insert(e.key) }
-        return NavContext(entries: visible.mapValues { $0.map(\.key) }, optionCount: options.count, collapsible: collapsible)
+        return NavContext(entries: visible.mapValues { $0.map(\.key) }, optionCount: options.count, collapsible: collapsible,
+                          startHere: startHere.map(\.target), setAside: setAside.map(\.key))
     }
 
     var selectedIsCollapsible: Bool { ui.selected.map { navContext.collapsible.contains($0) } ?? false }
@@ -246,16 +288,163 @@ final class PanelModel {
     func apply(_ newData: PanelData) {
         lastLoadFailed = false
         data = newData
+        loadID += 1
+        pruneOverrules(newData.snapshot)
         loadedAt = clock()
         errorText = nil
         recompute()
     }
 
     private func recompute() {
-        guard let data else { visible = [:]; return }
-        visible = hide(triage(data.snapshot, settings: settings.rules), data.snapshot, states, clock(), settings)
+        guard let data else { visible = [:]; unfiltered = [:]; return }
+        unfiltered = hide(triage(data.snapshot, settings: settings.rules), data.snapshot, states, clock(), settings)
+        applyInsights()
+        scheduleInsights()
+    }
+
+    /// The tabs as shown from `unfiltered` and the insights held (filtered to what is still visible), then the
+    /// selection and the menu bar count. No model call: done, snooze and the AI toggles act here at once.
+    private func applyInsights() {
+        let ai = settings.ai
+        let held = ai.isEnabled ? insights : nil
+        let reasons = ai.setAsideUnimportant ? (held?.setAside ?? [:]) : [:]
+        let aside = Set(reasons.keys).subtracting(overruled)
+        visible = aside.isEmpty ? unfiltered : unfiltered.mapValues { $0.filter { !aside.contains($0.key) } }
+        var seen = Set<String>()
+        var list: [SetAsideEntry] = []
+        for tab in TriageTab.allCases {
+            for e in unfiltered[tab] ?? [] where aside.contains(e.key) && seen.insert(e.key).inserted {
+                list.append(SetAsideEntry(entry: e, reason: reasons[e.key] ?? ""))
+            }
+        }
+        setAside = list
+        let shown = Set(visible.values.flatMap { $0.map(\.key) })
+        if ai.startHereSummary, let held {
+            startHere = Array(held.startHere.compactMap { line -> ShownStartHere? in
+                let keys = line.keys.filter { shown.contains($0) }
+                return keys.isEmpty ? nil : ShownStartHere(line: line, keys: keys)
+            }.prefix(3))
+        } else {
+            startHere = []
+        }
         ui = KeyReducer.normalized(ui, navContext)
         onCountChange(totalCount)
+    }
+
+    /// The model's sentence for an entry, when that feature is on.
+    func entrySummary(_ key: String) -> String? {
+        guard settings.ai.isEnabled, settings.ai.entrySummaries else { return nil }
+        return insights?.entrySummaries[key]
+    }
+
+    // MARK: - AI insights
+
+    /// What a generation would be asked for now (nil with the provider off or no data).
+    var currentRequest: InsightsRequest? {
+        guard settings.ai.isEnabled, data != nil else { return nil }
+        let keys = Set(unfiltered.values.flatMap { $0.map(\.key) }).sorted()
+        return InsightsRequest(loadID: loadID, keys: keys, ai: settings.ai)
+    }
+
+    private func currentInput() -> AIInput? {
+        guard let data else { return nil }
+        var timelines: [String: [TimelineEvent]] = [:]
+        for list in unfiltered.values { for e in list { timelines[e.key] = data.timelines[e.key] ?? [] } }
+        return AIInput(snapshot: data.snapshot, tabs: unfiltered, timelines: timelines, states: states, settings: settings.ai)
+    }
+
+    /// Asks for insights when what they would be about changed: at once after a load, after a short pause after a
+    /// done or snooze. One generation at a time; a newer need waits for it. After a failure, not again before the
+    /// next load (or a change of the AI settings): never more often than the sync.
+    func scheduleInsights() {
+        guard let request = currentRequest else {
+            debounce?.cancel(); debounce = nil
+            if insights != nil || aiError != nil || aiBusy || runningRequest != nil {
+                insights = nil; aiError = nil; aiBusy = false
+                runningRequest = nil; appliedRequest = nil; failedRequest = nil
+                applyInsights()
+            }
+            return
+        }
+        if request == appliedRequest || request == runningRequest { return }
+        if let f = failedRequest, f.loadID == request.loadID, f.ai == request.ai { return }
+        if let input = currentInput(), let cached = insightsSource.cached(for: input) {
+            debounce?.cancel(); debounce = nil
+            take(cached, for: request)
+            return
+        }
+        guard runningRequest == nil else { return }   // receiveInsights asks again when it ends
+        debounce?.cancel()
+        let isNewLoad = appliedRequest.map { $0.loadID != request.loadID || $0.ai != request.ai } ?? true
+        // Only new data from a sync (or an AI settings change) asks the model. A done or snooze changes the visible
+        // keys but not the facts: lines and rows for hidden entries are filtered locally, so no call is spent on it.
+        debounce = nil
+        if isNewLoad { startRequest() }
+    }
+
+    private func startRequest() {
+        guard runningRequest == nil, let request = currentRequest, let input = currentInput(),
+              request != appliedRequest else { return }
+        runningRequest = request
+        aiBusy = true
+        if let startGeneration { startGeneration(input, request); return }
+        let source = insightsSource
+        Task.detached(priority: .utility) {
+            let result: Result<AIInsights, Error>
+            do { result = .success(try source.insights(for: input)) } catch { result = .failure(error) }
+            await self.receiveInsights(result, for: request)
+        }
+    }
+
+    /// A generation ended. Applied only while it still matches the data (else ignored, and asked again).
+    func receiveInsights(_ result: Result<AIInsights, Error>, for request: InsightsRequest) {
+        if runningRequest == request { runningRequest = nil }
+        aiBusy = runningRequest != nil
+        // An answer is stale only when a newer sync or other AI settings came in meanwhile. A done or snooze during the
+        // run just hides entries; the answer still applies and is filtered locally.
+        guard let current = currentRequest, request.loadID == current.loadID, request.ai == current.ai else {
+            NSLog("Notriage: AI insights for older data ignored")
+            scheduleInsights()
+            return
+        }
+        switch result {
+        case .success(let value):
+            take(value, for: request)
+        case .failure(let error):
+            NSLog("Notriage: AI insights failed: %@", String(describing: error))
+            failedRequest = request
+            aiError = shortReason(error)
+        }
+    }
+
+    private func take(_ value: AIInsights, for request: InsightsRequest) {
+        insights = value
+        appliedRequest = request
+        failedRequest = nil
+        aiError = nil
+        applyInsights()
+    }
+
+    /// Renders: ask the source now, on this thread, and apply the result.
+    func generateInsightsNow() {
+        guard let request = currentRequest, let input = currentInput() else { return }
+        debounce?.cancel(); debounce = nil
+        runningRequest = request
+        let result: Result<AIInsights, Error>
+        do { result = .success(try insightsSource.insights(for: input)) } catch { result = .failure(error) }
+        receiveInsights(result, for: request)
+    }
+
+    // MARK: - Overruling the model
+
+    private func saveOverrules() { overruleStore.save(overruled) }
+
+    /// Overrules for entries that are gone from GitHub's lists are dropped.
+    private func pruneOverrules(_ snapshot: Snapshot) {
+        guard !overruled.isEmpty else { return }
+        let keys = Set(snapshot.items.map(\.key) + snapshot.mentions.map { itemKey(repo: $0.repo, number: $0.number) })
+        let kept = overruled.intersection(keys)
+        if kept != overruled { overruled = kept; saveOverrules() }
     }
 
     // MARK: - Settings
@@ -269,6 +458,7 @@ final class PanelModel {
         let before = Set(visible.values.flatMap { $0.map(\.key) })
         let snoozeChanged = new.snooze != settings.snooze
         settings = new
+        if !new.ai.isEnabled { ui.setAsideOpen = false }
         if snoozeChanged {
             if isOpen { options = makeOptions(clock(), settings.snooze) }
             ui.slide = 0
@@ -302,6 +492,7 @@ final class PanelModel {
         ui.slide = 0
         drag = nil
         ui.expanded = []
+        ui.setAsideOpen = false
         recompute()
     }
 
@@ -312,6 +503,7 @@ final class PanelModel {
         if let d = drag, !d.cancelled {
             cancelDrag()
             if key == .escape { return }
+            if case .startHere = key { return }   // 1/2/3 do nothing while a card is being dragged
         }
         if key == .right && ui.slide == 0 { options = makeOptions(clock(), settings.snooze) }
         let before = KeyReducer.normalized(ui, navContext)
@@ -325,6 +517,33 @@ final class PanelModel {
         guard ui.selected != key else { return }
         ui.selected = key
         ui.slide = 0
+    }
+
+    /// A click on a "Start here" line: the same as Enter on it.
+    func activateStartHere(_ n: Int) {
+        if let d = drag, !d.cancelled { cancelDrag() }
+        guard startHere.indices.contains(n) else { return }
+        ui.focus = .summary(n)
+        ui.slide = 0
+        handle(.enter)
+    }
+
+    /// A click on the set-aside row: select it and expand or collapse it.
+    func toggleSetAside() {
+        if let d = drag, !d.cancelled { cancelDrag() }
+        guard !setAside.isEmpty else { return }
+        ui.focus = .setAsideHeader
+        ui.slide = 0
+        handle(.enter)
+    }
+
+    /// A click on a set-aside row selects it; a double click opens it.
+    func clickSetAside(_ key: String, clickCount: Int) {
+        if let d = drag, !d.cancelled { cancelDrag() }
+        guard setAside.contains(where: { $0.key == key }) else { return }
+        ui.focus = .setAside(key)
+        ui.slide = 0
+        if clickCount == 2 { handle(.enter) }
     }
 
     /// A double click on an entry: select it and open it, the same path as Enter.
@@ -422,6 +641,7 @@ final class PanelModel {
         case .done(let key):
             var s = remember(key)
             s.doneAt = now
+            dropOverrules([key])
             write(s)
             recompute()
             show("Marked done", canUndo: true)
@@ -429,6 +649,7 @@ final class PanelModel {
             // `ui` was already moved on by the reducer; undo goes back to the tab and selection from before the key.
             let previous = keys.map { states[$0] ?? ItemState(key: $0) }
             undoStack.append(UndoStep(states: previous, tab: before.tab, selected: before.selected))
+            dropOverrules(Set(keys))
             for var s in previous {
                 s.doneAt = now
                 write(s)
@@ -445,11 +666,26 @@ final class PanelModel {
             write(s)
             recompute()
             show("Snoozed until \(inSentence(option.label))", canUndo: true)
+        case .returnToTab(let key):
+            let tab = TriageTab.allCases.first { (unfiltered[$0] ?? []).contains { $0.key == key } }
+            overruled.insert(key)
+            saveOverrules()
+            recompute()
+            show(tab.map { "Back in \($0.title)" } ?? "Back in its tab", canUndo: false)
         case .undo:
             guard let step = undoStack.popLast() else { return }
+            if !step.overrules.isEmpty {
+                overruled.formUnion(step.overrules)
+                saveOverrules()
+            }
             for s in step.states { write(s) }
             recompute()
-            if let tab = step.tab {
+            if step.tab == nil, let key = step.states.first?.key, setAside.contains(where: { $0.key == key }) {
+                // A set-aside row came back: the list opens on it.
+                ui.setAsideOpen = true
+                ui.focus = .setAside(key)
+                ui.slide = 0
+            } else if let tab = step.tab {
                 ui.tab = tab
                 ui.selected = step.selected
                 ui = KeyReducer.normalized(ui, navContext)
@@ -467,7 +703,16 @@ final class PanelModel {
 
     private func entry(_ key: String) -> Entry? {
         for list in visible.values { if let e = list.first(where: { $0.key == key }) { return e } }
-        return nil
+        return setAside.first { $0.key == key }?.entry
+    }
+
+    /// A done drops the "Return to tab" overrule of its entries; the last undo step remembers them.
+    private func dropOverrules(_ keys: Set<String>) {
+        let dropped = overruled.intersection(keys)
+        guard !dropped.isEmpty else { return }
+        overruled.subtract(dropped)
+        saveOverrules()
+        if !undoStack.isEmpty { undoStack[undoStack.count - 1].overrules = dropped }
     }
 
     /// Pushes the current state on the undo stack and returns it for editing.

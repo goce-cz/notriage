@@ -39,6 +39,19 @@ open notriage/dist/Notriage.app --args --demo
 
 There is also a command-line version that prints the tabs: `./bin/notriage`.
 
+## AI summaries (optional)
+
+Off by default. In Settings, AI, pick "Claude CLI" as the provider. This needs the `claude` command line tool
+installed and signed in (run `claude` once in Terminal). Notriage then sends the titles and recent comments of
+your visible entries to it after a sync that brought changes, and shows:
+
+- "Start here": up to three suggested next actions above the tabs; a stack of pull requests counts as one.
+- a one-sentence summary on long threads;
+- a "set aside as unimportant" row at the bottom (`R` returns an entry to its tab).
+
+The tool is run with its tools disabled, in an empty temporary folder. Results are cached, so an unchanged sync
+makes no call.
+
 ## Build from source
 
 Needs Swift (Xcode or the Command Line Tools).

@@ -23,6 +23,12 @@ struct TimelineView: View {
     var body: some View {
         let width = timeWidth
         VStack(alignment: .leading, spacing: 0) {
+            if let summary = timeline.aiSummary {
+                // The rail runs on into the rows below, but not across a "New since" divider.
+                let railEnds = timeline.above.isEmpty && (timeline.since != nil || timeline.rows.isEmpty)
+                AISummaryRow(text: summary, isLast: railEnds)
+                    .padding(.bottom, railEnds && !timeline.rows.isEmpty ? 12 : 0)
+            }
             if !timeline.above.isEmpty {
                 rows(timeline.above, width: width, dimmed: true)
                     .padding(.bottom, timeline.since != nil || !timeline.rows.isEmpty ? 12 : 0)
@@ -181,6 +187,25 @@ struct Bubble: View {
 
     /// About 12 lines of 13 pt text; long comments (bot reports, pasted code) fade out there.
     static let maxHeight: CGFloat = 212
+}
+
+/// The model's sentence about a long thread: the sparkle on the rail, a small "AI summary" caption, the sentence.
+struct AISummaryRow: View {
+    let text: String
+    let isLast: Bool
+    @Environment(\.palette) private var p
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Node(isLast: isLast) { EventIcon(glyph: .sparkle) }
+            VStack(alignment: .leading, spacing: 2) {
+                Text("AI SUMMARY").font(.system(size: 11, weight: .medium)).tracking(0.44).foregroundStyle(p.t2).padding(.top, 3)
+                Text(text).font(.system(size: 13)).foregroundStyle(p.t1).fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.bottom, isLast ? 0 : 12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
 }
 
 /// "N earlier events · Mon 11:02 to today 11:50"; Space or a click shows them.

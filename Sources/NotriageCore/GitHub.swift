@@ -205,6 +205,7 @@ private func searchFragments(nested: Int) -> String {
     fragment PR on PullRequest {
       id number title url isDraft updatedAt
       repository { nameWithOwner }
+      headRefName baseRefName headRepository { nameWithOwner }
       author { login }
       assignees(first: 20) { nodes { login } \(pageInfoFields) }
       reviewDecision
@@ -352,6 +353,9 @@ private struct SearchNode: Decodable {
     var isDraft: Bool?
     var updatedAt: Date?
     var repository: Repo?
+    var headRefName: String?
+    var baseRefName: String?
+    var headRepository: Repo?
     var author: Login?
     var assignees: Connection<Login>?
     var reviewDecision: String?
@@ -378,6 +382,9 @@ private struct SearchNode: Decodable {
                         assignees: assignees?.all.map(\.login) ?? [])
         guard item.isPullRequest else { return item }
 
+        item.headRefName = headRefName
+        item.baseRefName = baseRefName
+        item.headRepo = headRepository?.nameWithOwner
         item.reviewDecision = reviewDecision.flatMap(mapReviewDecision)
         item.checks = commits?.all.last?.commit.statusCheckRollup.flatMap { mapCheckState($0.state) }
         item.mergeable = mergeable.flatMap(mapMergeable)

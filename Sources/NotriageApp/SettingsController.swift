@@ -39,9 +39,9 @@ final class SettingsController {
         self.settings = settings
     }
 
-    /// Demo mode gets in-memory settings; otherwise the file at `url` (see `settingsURL`).
+    /// Demo mode gets in-memory settings (AI on, with canned insights); otherwise the file at `url` (see `settingsURL`).
     static func forLaunch(demo: Bool, url: URL) -> SettingsController {
-        demo ? SettingsController(inMemory: Settings()) : SettingsController(store: SettingsStore(url: url))
+        demo ? SettingsController(inMemory: DemoData.aiSettings) : SettingsController(store: SettingsStore(url: url))
     }
 
     /// `--settings <path>` or the `NOTRIAGE_SETTINGS` environment variable, else ~/Library/Application Support/Notriage/settings.json.

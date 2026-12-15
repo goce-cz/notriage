@@ -5,6 +5,8 @@ import AppKit
 //   NotriageApp --demo       built-in sample data, nothing saved (settings are kept in memory, the file is never read)
 //   NotriageApp --settings <path>   use this settings file instead of ~/Library/Application Support/Notriage/settings.json
 //                            (the NOTRIAGE_SETTINGS environment variable does the same; the flag wins)
+//   NotriageApp --defaults-suite <name>   keep the "Return to tab" overrules of set-aside entries in this UserDefaults suite
+//                            instead of the app's own defaults (NOTRIAGE_DEFAULTS_SUITE does the same; the flag wins)
 //   NotriageApp --render <file.png> [--live] [--tab name] [--dark|--light] [--snoozing N] [--done-pending] [--drag DX] [--select N] [--expand] [--toast text]
 //                            draw the panel with demo data to a PNG and exit
 //   NotriageApp --render-settings <file.png> [--section name] [--dark|--light] [--window] [--load-error] [--changed]

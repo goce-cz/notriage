@@ -4,8 +4,12 @@ import NotriageCore
 /// A key press, already translated from the raw event.
 enum KeyAction: Equatable {
     case up, down, nextTab, prevTab, right, left, enter, escape, delete, space, undo
-    /// Shift+Backspace: every visible entry of the active tab done. Cmd+Shift+Backspace: of every tab.
+    /// Shift+Backspace: every visible entry of the active tab done. Cmd+Shift+Backspace: of every tab (set-aside entries included).
     case doneTab, doneAll
+    /// 1, 2, 3: go to the entry of that "Start here" line (0-based here).
+    case startHere(Int)
+    /// R: a set-aside entry goes back to its tab (the model is overruled for it).
+    case returnToTab
 
     /// Raw key to action, as in the mock: arrows and j/k/h/l, Tab / Shift+Tab, Enter, Esc, Backspace / Delete, Space, Cmd+Z,
     /// plus Shift+Backspace / Shift+Delete (tab done) and Cmd+Shift+Backspace / Cmd+Shift+Delete (everything done).
@@ -27,6 +31,10 @@ enum KeyAction: Equatable {
         default: break
         }
         switch characters?.lowercased() {
+        case "1": return .startHere(0)
+        case "2": return .startHere(1)
+        case "3": return .startHere(2)
+        case "r": return .returnToTab
         case "j": return .down
         case "k": return .up
         case "l": return .right
@@ -43,14 +51,33 @@ enum Effect: Equatable {
     case done(String)
     /// Entry keys, in display order; `allTabs` tells the tab-wide action from the global one (for the toast).
     case doneBatch([String], allTabs: Bool)
+    /// A set-aside entry back to its tab.
+    case returnToTab(String)
     case undo
     case close
+}
+
+/// What the keyboard is on. The arrows move through one list: the "Start here" lines, the active tab's entries,
+/// then the set-aside row and (when expanded) its rows.
+enum Focus: Hashable {
+    /// The n-th "Start here" line as shown (0-based).
+    case summary(Int)
+    case entry(String)
+    /// "5 updates set aside as unimportant".
+    case setAsideHeader
+    case setAside(String)
 }
 
 /// The UI state the keys act on.
 struct UIState: Equatable {
     var tab: TriageTab = .direct
-    var selected: String?
+    var focus: Focus?
+    /// The selected entry of the active tab, nil when the focus is elsewhere (a summary line, the set-aside row).
+    /// Setting it puts the focus on that entry.
+    var selected: String? {
+        get { if case .entry(let k)? = focus { return k }; return nil }
+        set { focus = newValue.map(Focus.entry) }
+    }
     /// Where the selected entry's card stands on its one horizontal axis:
     /// -1 = done pending (card nudged left, "Done" in the gap on its right), 0 = at rest,
     /// n > 0 = snooze in progress with the n-th option as the pick (card nudged right, option labels on its left).
@@ -60,14 +87,43 @@ struct UIState: Equatable {
     var isDonePending: Bool { slide < 0 }
     /// Entries whose earlier events are shown.
     var expanded: Set<String> = []
+    /// The set-aside row is expanded into its one-line rows.
+    var setAsideOpen = false
+
+    init(tab: TriageTab = .direct, selected: String? = nil, slide: Int = 0, expanded: Set<String> = []) {
+        self.tab = tab
+        self.focus = selected.map(Focus.entry)
+        self.slide = slide
+        self.expanded = expanded
+    }
 }
 
 /// What the reducer needs to know about the data.
 struct NavContext: Equatable {
-    var entries: [TriageTab: [String]]   // visible entry keys per tab, in display order
+    var entries: [TriageTab: [String]]   // visible entry keys per tab, in display order (set-aside entries not included)
     var optionCount: Int
     var collapsible: Set<String>         // entries with an "earlier events" row
+    /// The jump target of each "Start here" line shown, top to bottom (its first visible entry).
+    var startHere: [String] = []
+    /// Set-aside entry keys in display order; the row at the bottom of every tab.
+    var setAside: [String] = []
     func keys(_ tab: TriageTab) -> [String] { entries[tab] ?? [] }
+
+    /// Everything the arrows move through on `tab`, top to bottom.
+    func navList(_ tab: TriageTab, setAsideOpen: Bool) -> [Focus] {
+        var list = startHere.indices.map(Focus.summary) + keys(tab).map(Focus.entry)
+        if !setAside.isEmpty {
+            list.append(.setAsideHeader)
+            if setAsideOpen { list += setAside.map(Focus.setAside) }
+        }
+        return list
+    }
+
+    /// The tab to show `key` in: the active one when it has it, else the first that does.
+    func tab(of key: String, preferring tab: TriageTab) -> TriageTab? {
+        if keys(tab).contains(key) { return tab }
+        return TriageTab.allCases.first { keys($0).contains(key) }
+    }
 }
 
 /// The keyboard behaviour of the panel as a pure function: (state, key) -> (state, effect).
@@ -80,9 +136,13 @@ enum KeyReducer {
         switch key {
         case .up, .down:
             s.slide = 0   // moving to another entry cancels a snooze or a pending done
-            guard let index else { s.selected = keys.first; return (s, nil) }
-            let next = index + (key == .down ? 1 : -1)
-            s.selected = keys[max(0, min(keys.count - 1, next))]
+            let list = ctx.navList(s.tab, setAsideOpen: s.setAsideOpen)
+            guard let f = s.focus, let i = list.firstIndex(of: f) else {
+                // Nothing selected: the first entry (or the set-aside row), else the last "Start here" line.
+                s.focus = list.first { if case .summary = $0 { return false }; return true } ?? list.last
+                return (s, nil)
+            }
+            s.focus = list[max(0, min(list.count - 1, i + (key == .down ? 1 : -1)))]
         case .nextTab, .prevTab:
             let all = TriageTab.allCases
             let i = all.firstIndex(of: s.tab) ?? 0
@@ -99,6 +159,12 @@ enum KeyReducer {
         case .escape:
             if s.slide != 0 { s.slide = 0 } else { return (s, .close) }
         case .enter:
+            switch s.focus {
+            case .summary(let n)?: return (jump(s, to: n, ctx), nil)
+            case .setAsideHeader?: s.setAsideOpen.toggle(); return (s, nil)
+            case .setAside(let k)?: return (s, .open(k))
+            default: break
+            }
             guard let sel = s.selected, let index else { return (s, nil) }
             if s.slide > 0 {
                 let option = s.slide - 1
@@ -107,26 +173,62 @@ enum KeyReducer {
             if s.slide < 0 { return (removing(s, at: index, keys), .done(sel)) }
             return (s, .open(sel))
         case .delete:
+            if case .setAside(let k)? = s.focus { return (removingSetAside(s, k, ctx), .done(k)) }
             guard let sel = s.selected, let index else { return (s, nil) }
             return (removing(s, at: index, keys), .done(sel))
         case .space:
+            if s.focus == .setAsideHeader { s.setAsideOpen.toggle(); return (s, nil) }
             guard let sel = s.selected, ctx.collapsible.contains(sel) else { return (s, nil) }
             if s.expanded.contains(sel) { s.expanded.remove(sel) } else { s.expanded.insert(sel) }
         case .doneTab, .doneAll:
             // Like the other keys that act on entries, not while a snooze or a done is pending; nothing to mark, nothing happens.
             guard s.slide == 0 else { return (s, nil) }
             let all = key == .doneAll
-            let batch = all ? allKeys(ctx) : keys
+            // The tab-wide action leaves set-aside entries alone; the global one takes them too.
+            var batch = all ? allKeys(ctx) : keys
+            if all { batch += ctx.setAside.filter { !batch.contains($0) } }
             guard !batch.isEmpty else { return (s, nil) }
             // Every visible entry of the scope goes; what stays selectable is the active tab's entries outside the batch (none).
-            let left = keys.filter { !batch.contains($0) }
-            s.selected = left.first
+            switch s.focus {
+            case .entry?, nil: s.selected = keys.filter { !batch.contains($0) }.first
+            case .setAside?, .setAsideHeader?: if all { s.focus = nil }
+            case .summary?: break   // the lines follow their entries; normalizing moves the focus off a line that went
+            }
             return (s, .doneBatch(batch, allTabs: all))
+        case .startHere(let n):
+            guard s.slide == 0, ctx.startHere.indices.contains(n) else { return (s, nil) }
+            return (jump(s, to: n, ctx), nil)
+        case .returnToTab:
+            guard case .setAside(let k)? = s.focus else { return (s, nil) }
+            return (removingSetAside(s, k, ctx), .returnToTab(k))
         case .undo:
             s.slide = 0
             return (s, .undo)
         }
         return (s, nil)
+    }
+
+    /// To the entry of "Start here" line `n`, on its tab.
+    private static func jump(_ state: UIState, to n: Int, _ ctx: NavContext) -> UIState {
+        var s = state
+        let key = ctx.startHere[n]
+        guard let tab = ctx.tab(of: key, preferring: s.tab) else { return s }
+        s.tab = tab
+        s.slide = 0
+        s.selected = key
+        return s
+    }
+
+    /// A set-aside row went (done, or back to its tab): the next row, else the previous one, else the first entry.
+    private static func removingSetAside(_ state: UIState, _ key: String, _ ctx: NavContext) -> UIState {
+        var s = state
+        s.slide = 0
+        let rows = ctx.setAside
+        guard let i = rows.firstIndex(of: key) else { return s }
+        if i + 1 < rows.count { s.focus = .setAside(rows[i + 1]) }
+        else if i > 0 { s.focus = .setAside(rows[i - 1]) }
+        else { s.focus = nil; s.setAsideOpen = false }
+        return s
     }
 
     /// Selection moves to the next entry, or the previous one at the end of the list.
@@ -143,11 +245,26 @@ enum KeyReducer {
         return TriageTab.allCases.flatMap { ctx.keys($0) }.filter { seen.insert($0).inserted }
     }
 
-    /// Selection always names an entry of the active tab (the first one when it does not).
+    /// The focus always names something shown: an entry of the active tab, a "Start here" line, the set-aside row or
+    /// one of its rows (while expanded). When it does not, the first entry of the tab (nil when the tab is empty).
     static func normalized(_ state: UIState, _ ctx: NavContext) -> UIState {
         var s = state
+        if ctx.setAside.isEmpty { s.setAsideOpen = false }
         let keys = ctx.keys(s.tab)
-        if let sel = s.selected, keys.contains(sel) { return s }
+        switch s.focus {
+        case .entry(let k)?:
+            if keys.contains(k) { return s }
+        case .summary(let n)?:
+            if ctx.startHere.indices.contains(n) { return s }
+            if !ctx.startHere.isEmpty { s.focus = .summary(ctx.startHere.count - 1); s.slide = 0; return s }
+        case .setAsideHeader?:
+            if !ctx.setAside.isEmpty { return s }
+        case .setAside(let k)?:
+            if s.setAsideOpen && ctx.setAside.contains(k) { return s }
+            if !ctx.setAside.isEmpty { s.focus = .setAsideHeader; s.slide = 0; return s }
+        case nil:
+            break
+        }
         s.selected = keys.first
         s.slide = 0
         return s

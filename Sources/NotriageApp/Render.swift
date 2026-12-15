@@ -3,6 +3,7 @@ import SwiftUI
 import NotriageCore
 
 /// `--render <file.png> [--live] [--tab <name>] [--dark|--light] [--snoozing N] [--done-pending] [--drag DX] [--select N] [--expand] [--toast <text>] [--delete N] [--done-tab] [--all-done] [--syncing] [--sync-failed]`
+/// AI (demo insights are on by default): `[--ai-off] [--ai-error] [--ai-busy] [--no-start-here] [--no-entry-summaries] [--no-set-aside] [--summary N] [--set-aside] [--set-aside-open N]`
 /// Renders the panel with demo data (or live data with --live) offscreen to a PNG (2x), so the look can be checked without a screen.
 @MainActor
 enum Renderer {
@@ -27,12 +28,26 @@ enum Renderer {
                 return 1
             }
         } else {
-            model = DemoData.makeModel()
+            // AI on by default, with the canned demo insights. --ai-off: provider off. --ai-error: the generation fails.
+            // --ai-busy: a newer generation is running (after one done). No cache for these two, so the async path is taken.
+            var settings = DemoData.aiSettings
+            if args.contains("--ai-off") { settings.ai.provider = .off }
+            for (flag, path) in [("--no-start-here", \Settings.AI.startHereSummary), ("--no-entry-summaries", \Settings.AI.entrySummaries),
+                                 ("--no-set-aside", \Settings.AI.setAsideUnimportant)] where args.contains(flag) {
+                settings.ai[keyPath: path] = false
+            }
+            var source: InsightsSource = DemoInsightsSource()
+            if args.contains("--ai-error") { source = FailingInsightsSource(message: "claude: not logged in (run `claude login`)") }
+            if args.contains("--ai-busy") { source = UncachedInsightsSource(base: DemoInsightsSource()) }
+            model = DemoData.makeModel(settings: settings, insights: source)
+            model.startGeneration = { _, _ in }   // renders never run anything in the background
+            model.insightsDebounce = 0
             // --syncing: before the first load; --sync-failed: the first load failed.
             if args.contains("--sync-failed") {
                 model.finishLoad(.failure(LoadFailure(message: "gh: could not reach api.github.com")))
             } else if !args.contains("--syncing") {
                 model.apply(DemoData.panelData)
+                model.generateInsightsNow()
             }
         }
         model.panelDidOpen()
@@ -48,6 +63,15 @@ enum Renderer {
             for _ in 0..<max(0, n - 1) { model.handle(.down) }
         }
         if args.contains("--expand") { model.handle(.space) }
+        // --summary N: the N-th "Start here" line selected. --set-aside: the set-aside row selected.
+        // --set-aside-open N: expanded, its N-th row selected (0: the row itself).
+        if let n = value("--summary").flatMap(Int.init), model.startHere.indices.contains(n - 1) { model.ui.focus = .summary(n - 1) }
+        if args.contains("--set-aside"), !model.setAside.isEmpty { model.ui.focus = .setAsideHeader }
+        if let n = value("--set-aside-open").flatMap(Int.init), !model.setAside.isEmpty {
+            model.ui.setAsideOpen = true
+            model.ui.focus = model.setAside.indices.contains(n - 1) ? .setAside(model.setAside[n - 1].key) : .setAsideHeader
+        }
+        if args.contains("--ai-busy") { model.handle(.delete) }
         // --snoozing N: N times Right; a negative N is Left instead (--snoozing -1: done pending). --done-pending: the same as -1.
         if let n = value("--snoozing").flatMap(Int.init) {
             for _ in 0..<abs(n) { model.handle(n < 0 ? .left : .right) }
@@ -94,9 +118,19 @@ enum Renderer {
 
 extension DemoData {
     /// Demo mode: in-memory state seeded with the demo's earlier dones, the local hide rule and option list, a fixed clock.
-    @MainActor static func makeModel(settings: Settings = Settings()) -> PanelModel {
+    /// Insights come from the canned demo source; whether they show follows `settings.ai` (see `aiSettings`).
+    @MainActor static func makeModel(settings: Settings = Settings(), insights: InsightsSource = DemoInsightsSource(),
+                                     overrules: OverruleStore = InMemoryOverruleStore()) -> PanelModel {
         let store = InMemoryStore()
         for s in states { try? store.put(s) }
-        return PanelModel(source: DemoDataSource(), store: store, hide: demoHide, settings: settings, clock: { now })
+        return PanelModel(source: DemoDataSource(), store: store, hide: demoHide, settings: settings, clock: { now },
+                          insights: insights, overrules: overrules)
+    }
+
+    /// The demo behaves as if a provider were chosen (its settings live in memory).
+    static var aiSettings: Settings {
+        var s = Settings()
+        s.ai.provider = .claudeCLI
+        return s
     }
 }

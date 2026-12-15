@@ -4,6 +4,8 @@ import NotriageCore
 /// The mock's line icons, drawn in a 24x24 box (stroke 2 there, so 1 pt at 12 pt).
 enum IconGlyph {
     case push, eye, fail, ok, more
+    /// The four-pointed star of an AI summary on the rail.
+    case sparkle
     case symbol(String)   // SF Symbol for kinds the mock has no icon for
 
     static func of(_ kind: TimelineKind) -> IconGlyph {
@@ -21,7 +23,7 @@ enum IconGlyph {
 
     func tint(_ p: Palette) -> Color {
         switch self {
-        case .eye: return p.acc
+        case .eye, .sparkle: return p.acc
         case .fail: return p.red
         case .ok: return p.green
         case .symbol(let name): return name == "arrow.triangle.merge" ? p.acc : (name == "xmark.circle" ? p.red : p.t2)
@@ -53,6 +55,10 @@ private struct GlyphShape: Shape {
             p.move(to: pt(17, 7)); p.addLine(to: pt(7, 17))
         case .ok:
             p.move(to: pt(5, 12.5)); p.addLine(to: pt(9.5, 17)); p.addLine(to: pt(19, 7.5))
+        case .sparkle:
+            p.move(to: pt(12, 4)); p.addLine(to: pt(13.8, 9.2)); p.addLine(to: pt(19, 11)); p.addLine(to: pt(13.8, 12.8))
+            p.addLine(to: pt(12, 18)); p.addLine(to: pt(10.2, 12.8)); p.addLine(to: pt(5, 11)); p.addLine(to: pt(10.2, 9.2))
+            p.closeSubpath()
         case .more, .symbol:
             break
         }

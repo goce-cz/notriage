@@ -25,6 +25,7 @@ enum SelfCheck {
         timelines()
         syncing()
         settingsChecks()
+        aiChecks()
         print(failures == 0 ? "selfcheck: all \(checks) passed" : "selfcheck: \(failures) failed")
         return failures == 0
     }
@@ -307,7 +308,7 @@ enum SelfCheck {
         m.handle(.doneTab)
         check(directKeys.count == 2 && directKeys.allSatisfy { m.states[$0]?.doneAt == DemoData.now }, "tab done writes doneAt for the tab's entries")
         check(m.states.filter { !directKeys.contains($0.key) } == start.filter { !directKeys.contains($0.key) }, "tab done leaves other entries alone")
-        check(m.entries(.direct).isEmpty && m.totalCount == 10 && !m.isAllClear, "tab empty, others not: per-tab empty state")
+        check(m.entries(.direct).isEmpty && m.totalCount == 18 && !m.isAllClear, "tab empty, others not: per-tab empty state")
         check(m.toast?.text == "2 marked done" && m.toast?.canUndo == true, "tab done toast")
         m.handle(.doneTab)
         check(m.toast?.text == "2 marked done", "tab done on the now empty tab does nothing")
@@ -326,13 +327,13 @@ enum SelfCheck {
         let beforeAll = m.states
         let visible = TriageTab.allCases.flatMap { m.entries($0).map(\.key) }
         m.handle(.doneAll)
-        check(visible.count == 11 && visible.allSatisfy { m.states[$0]?.doneAt == DemoData.now }, "everything done writes doneAt for every visible entry")
+        check(visible.count == 19 && visible.allSatisfy { m.states[$0]?.doneAt == DemoData.now }, "everything done writes doneAt for every visible entry")
         check(m.states[snoozedKey] == beforeAll[snoozedKey], "a snoozed entry is not marked done")
         check(m.totalCount == 0 && m.isAllClear && counts.last == 0, "all clear: global state, menu bar count 0")
-        check(m.toast?.text == "11 marked done in all tabs", "everything done toast")
+        check(m.toast?.text == "19 marked done in all tabs", "everything done toast")
         check(wake != nil && m.nextWake == wake && m.nextWakeLine == "Next: \(PanelModel.wakeLabel(wake!, now: DemoData.now))", "next wake line")
         m.handle(.undo)
-        check(same(m.states, beforeAll) && m.totalCount == 11, "one undo restores everything")
+        check(same(m.states, beforeAll) && m.totalCount == 19, "one undo restores everything")
         check(m.ui.tab == .team && m.ui.selected == teamSel && teamSel != nil, "undo restores the tab and selection of before")
         check(!m.isAllClear, "not all clear after undo")
         m.handle(.undo)
@@ -360,7 +361,7 @@ enum SelfCheck {
         m.apply(DemoData.panelData)
         m.panelDidOpen()
         let counts = TriageTab.allCases.map { m.entries($0).count }
-        check(counts == [2, 3, 3, 2, 2], "demo tab counts \(counts)")
+        check(counts == [2, 7, 3, 3, 5], "demo tab counts \(counts)")
         check(m.ui.tab == .direct && m.ui.selected == "acme/web#1482", "initial selection")
         let reappeared = m.timeline(for: m.entries(.direct)[0])
         check(reappeared.since?.hasPrefix("New since") == true && reappeared.above.count == 1 && reappeared.rows.count == 4, "done before: since divider at doneAt")

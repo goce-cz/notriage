@@ -57,7 +57,7 @@ extension SelfCheck {
         let demoURL = file("demo.json")
         try? bad.write(to: demoURL)
         let d = SettingsController.forLaunch(demo: true, url: demoURL)
-        check(d.isInMemory && d.fileURL == nil && d.loadError == nil && d.settings == Settings(), "demo: in memory, the file is not read")
+        check(d.isInMemory && d.fileURL == nil && d.loadError == nil && d.settings == DemoData.aiSettings, "demo: in memory, the file is not read")
         d.update { $0.rules.assignedIncludeIssues = false }
         d.update(debounce: .milliseconds(1)) { $0.ai.model = "y" }
         d.flush()
@@ -110,13 +110,13 @@ extension SelfCheck {
         check(keys(.mine).count == 3 && reason("acme/api#897")?.contains("requested changes") == true, "back to defaults restores Your PRs")
         s.rules.assignedIncludeIssues = false
         m.updateSettings(s)
-        check(keys(.assigned) == ["acme/web#1501"], "Assigned issues off: only the assigned PR stays")
+        check(keys(.assigned) == ["acme/web#1501", "acme/api#870"], "Assigned issues off: only the assigned PRs stay")
         s.rules.assignedIncludeIssues = true
         let appeared = m.updateSettings(s)
         check(appeared == ["acme/api#861"] && m.keysWithoutTimeline(appeared).isEmpty, "turning it back on reports the entry that appeared")
         s.rules.showTeamMentions = false
         m.updateSettings(s)
-        check(keys(.mention) == ["acme/docs#212"], "Team mentions off: only the direct mention stays")
+        check(keys(.mention) == ["acme/web#1431", "acme/docs#212", "acme/docs#205"], "Team mentions off: only the direct mentions stay")
 
         s = Settings()
         m.updateSettings(s)

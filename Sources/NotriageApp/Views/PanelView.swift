@@ -19,6 +19,7 @@ struct PanelView: View {
     var body: some View {
         let p = Palette.forScheme(scheme)
         VStack(spacing: 0) {
+            StartHereBlock(model: model, animated: scrolls)
             TabBar(model: model)
             if scrolls {
                 ScrollViewReader { proxy in
@@ -26,11 +27,11 @@ struct PanelView: View {
                         list.background(GeometryReader { g in Color.clear.preference(key: ListHeightKey.self, value: g.size.height) })
                     }
                     .scrollIndicators(.automatic)
-                    .frame(height: min(listHeight, max(120, maxHeight - chromeAllowance)))
+                    .frame(height: min(listHeight, max(120, maxHeight - chromeAllowance - StartHereBlock.heightEstimate(model))))
                     .onPreferenceChange(ListHeightKey.self) { listHeight = $0 }
-                    .onChange(of: model.ui.selected) { _, key in
-                        guard let key else { return }
-                        withAnimation(.easeOut(duration: 0.12)) { proxy.scrollTo(key) }
+                    .onChange(of: model.ui.focus) { _, focus in
+                        guard let id = focus.flatMap(Self.scrollID) else { return }
+                        withAnimation(.easeOut(duration: 0.12)) { proxy.scrollTo(id) }
                     }
                 }
             } else {
@@ -49,6 +50,16 @@ struct PanelView: View {
         .fixedSize(horizontal: false, vertical: true)
         .background(GeometryReader { g in Color.clear.preference(key: PanelHeightKey.self, value: g.size.height) })
         .onPreferenceChange(PanelHeightKey.self) { onHeightChange($0) }
+    }
+
+    /// The list row a focus scrolls to (the "Start here" lines sit above the list).
+    static func scrollID(_ focus: Focus) -> String? {
+        switch focus {
+        case .entry(let k): return k
+        case .setAsideHeader: return SetAsideSection.headerID
+        case .setAside(let k): return SetAsideSection.rowID(k)
+        case .summary: return nil
+        }
     }
 
     @ViewBuilder private var list: some View {
@@ -84,6 +95,7 @@ struct PanelView: View {
                     .id(key)
                     .background(GeometryReader { g in Color.clear.preference(key: EntryFramesKey.self, value: [key: g.frame(in: .global)]) })
             }
+            if !model.setAside.isEmpty && !model.isSyncing { SetAsideSection(model: model, animated: scrolls) }
         }
         .padding(.vertical, 8)
         .frame(maxWidth: .infinity, alignment: .top)
@@ -223,6 +235,15 @@ struct BottomBar: View {
             hint("←", "Sooner", .left)
             hint("→", "Later", .right)
             hint("↵", "Snooze until \(inSentence(model.options[ui.snoozeStep - 1].label))", .enter)
+        } else if case .summary? = ui.focus {
+            hint("↵", "Go to entry", .enter)
+        } else if ui.focus == .setAsideHeader {
+            hint("↵", ui.setAsideOpen ? "Collapse" : "Expand", .enter)
+        } else if case .setAside? = ui.focus {
+            if showOpen { hint("↵", "Open", .enter) }
+            hint("⌫", "Done", .delete)
+            hint("R", "Return to tab", .returnToTab)
+            if model.canUndo { hint("⌘Z", "Undo", .undo) }
         } else if ui.selected != nil {
             hint("→", "Snooze", .right)
             if showOpen { hint("↵", "Open", .enter) }

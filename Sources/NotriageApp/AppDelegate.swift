@@ -66,8 +66,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 store = InMemoryStore()
                 storeError = "Could not open the state file, snoozes will not be kept: \(error)"
             }
+            let overrules = DefaultsOverruleStore.forLaunch(arguments: CommandLine.arguments, environment: ProcessInfo.processInfo.environment)
             model = PanelModel(source: LiveDataSource(rules: rules), store: store, hide: liveHide,
-                               settings: settings.settings, storeError: storeError)
+                               settings: settings.settings, storeError: storeError,
+                               insights: LiveInsightsSource(), overrules: overrules)
         }
         super.init()
         settings.onChange = { [weak self] old, new in self?.settingsChanged(from: old, to: new) }
@@ -167,7 +169,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         menu.addItem(tabDone)
         let allDone = NSMenuItem(title: "Mark Everything Done", action: #selector(markAllDoneClicked), keyEquivalent: "")
         allDone.target = self
-        allDone.isEnabled = model.totalCount > 0
+        allDone.isEnabled = model.totalCount + model.setAside.count > 0
         menu.addItem(allDone)
         menu.addItem(.separator())
         let prefs = NSMenuItem(title: "Settings…", action: #selector(openSettings), keyEquivalent: ",")
