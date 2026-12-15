@@ -13,7 +13,7 @@ git clone https://github.com/goce-cz/notriage.git
 open notriage/dist/Notriage.app
 ```
 
-A prebuilt app for Apple silicon and Intel Macs is in `dist/`. It lives in the menu bar: click its item or press
+A prebuilt app for Apple silicon Macs is in `dist/`. It lives in the menu bar: click its item or press
 Control+Option+N to open the panel. Right-click the item for Refresh and Quit.
 
 To see the panel with sample data instead of your own:
@@ -29,6 +29,8 @@ open notriage/dist/Notriage.app --args --demo
 | Right, then Right / Left, Enter | snooze: pick a time, confirm (Esc cancels) |
 | Enter | open on GitHub |
 | Backspace | done, hidden until something new happens |
+| Shift+Backspace | everything in this tab done |
+| Cmd+Shift+Backspace | everything in all tabs done |
 | Cmd+Z | undo |
 | Space | expand earlier events |
 

@@ -18,7 +18,10 @@ public struct TimelineEvent: Codable, Equatable, Sendable, Identifiable {
     public var kind: TimelineKind
     public var actor: String          // login; "ghost" when unknown
     public var at: Date
-    public var body: String?          // plain text, trimmed; long bodies cut to about 500 characters
+    /// GitHub-flavoured Markdown source, cleaned by `cleanMarkdownBody`: HTML comments removed,
+    /// `<details>` folded to a "▸ summary" line, long bodies cut at a block boundary (about 1200
+    /// characters or 25 lines) with open code fences closed and a final "…" line.
+    public var body: String?
     public var detail: String?
     public var url: String?           // web link to the event, when GitHub gives one
     public init(id: String, kind: TimelineKind, actor: String, at: Date, body: String? = nil, detail: String? = nil, url: String? = nil) {

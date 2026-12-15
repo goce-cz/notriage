@@ -14,6 +14,7 @@ enum SelfCheck {
         keyMapping()
         reducer()
         model()
+        bulkDone()
         print(failures == 0 ? "selfcheck: all passed" : "selfcheck: \(failures) failed")
         return failures == 0
     }
@@ -28,6 +29,9 @@ enum SelfCheck {
         check(k(36, "\r") == .enter && k(53) == .escape && k(51) == .delete && k(117) == .delete && k(49, " ") == .space, "enter esc delete space")
         check(k(6, "z", cmd: true) == .undo, "cmd-z")
         check(k(6, "z", cmd: true, shift: true) == .undo && k(125, nil, ctrl: true) == nil && k(38, "j", opt: true) == nil, "modifiers")
+        check(k(51, shift: true) == .doneTab && k(117, shift: true) == .doneTab, "shift-backspace / shift-delete: tab done")
+        check(k(51, cmd: true, shift: true) == .doneAll && k(117, cmd: true, shift: true) == .doneAll, "cmd-shift-backspace: everything done")
+        check(k(51, cmd: true) == nil && k(51, opt: true, shift: true) == nil && k(51, ctrl: true, shift: true) == nil, "other backspace combinations are not ours")
     }
 
     private static func reducer() {
@@ -63,6 +67,105 @@ enum SelfCheck {
         let noOptions = NavContext(entries: ctx.entries, optionCount: 0, collapsible: [])
         (s, _) = KeyReducer.reduce(UIState(tab: .direct, selected: "a"), .right, noOptions); check(s.snoozeStep == 0, "no options, no snooze")
         (s, e) = KeyReducer.reduce(UIState(tab: .direct, selected: "a", snoozeStep: 2), .undo, ctx); check(e == .undo && s.snoozeStep == 0, "undo")
+        // bulk done
+        (s, e) = KeyReducer.reduce(UIState(tab: .direct, selected: "b"), .doneTab, ctx)
+        check(e == .doneBatch(["a", "b"], allTabs: false) && s.tab == .direct && s.selected == nil, "shift-backspace: the active tab's entries")
+        (s, e) = KeyReducer.reduce(UIState(tab: .team, selected: "c"), .doneAll, ctx)
+        check(e == .doneBatch(["a", "b", "c", "m"], allTabs: true) && s.selected == nil, "cmd-shift-backspace: every tab's entries, in tab order")
+        (s, e) = KeyReducer.reduce(UIState(tab: .direct, selected: "a", snoozeStep: 1), .doneTab, ctx)
+        check(e == nil && s.snoozeStep == 1 && s.selected == "a", "tab done ignored while snoozing")
+        (s, e) = KeyReducer.reduce(UIState(tab: .direct, selected: "a", snoozeStep: 2), .doneAll, ctx)
+        check(e == nil && s.snoozeStep == 2, "everything done ignored while snoozing")
+        (_, e) = KeyReducer.reduce(UIState(tab: .mine), .doneTab, ctx); check(e == nil, "tab done on an empty tab does nothing")
+        let empty = NavContext(entries: [:], optionCount: 3, collapsible: [])
+        (_, e) = KeyReducer.reduce(UIState(), .doneAll, empty); check(e == nil, "everything done with nothing visible does nothing")
+        let dup = NavContext(entries: [.direct: ["a"], .mention: ["a", "m"]], optionCount: 0, collapsible: [])
+        check(KeyReducer.allKeys(dup) == ["a", "m"], "a key in two tabs counts once")
+    }
+
+    /// Equal states, where a row with all fields nil counts as no row (as State.swift defines).
+    private static func same(_ a: [String: ItemState], _ b: [String: ItemState]) -> Bool {
+        Set(a.keys).union(b.keys).allSatisfy { (a[$0] ?? ItemState(key: $0)) == (b[$0] ?? ItemState(key: $0)) }
+    }
+
+    private static func bulkDone() {
+        // pure helpers
+        check(PanelModel.batchToast(count: 5, allTabs: false) == "5 marked done", "toast text")
+        check(PanelModel.batchToast(count: 1, allTabs: false) == "1 marked done", "toast text, singular")
+        check(PanelModel.batchToast(count: 12, allTabs: true) == "12 marked done in all tabs", "toast text, all tabs")
+        check(!PanelModel.showsTabDoneHint(count: 0, snoozeStep: 0) && !PanelModel.showsTabDoneHint(count: 1, snoozeStep: 0), "no hint under 2 entries")
+        check(PanelModel.showsTabDoneHint(count: 2, snoozeStep: 0) && !PanelModel.showsTabDoneHint(count: 5, snoozeStep: 1), "hint from 2 entries, not while snoozing")
+        let cal = Calendar.current
+        let n = DemoData.now
+        check(PanelModel.wakeLabel(cal.date(bySettingHour: 16, minute: 0, second: 0, of: n)!, now: n) == "Today 16:00", "wake label today")
+        check(PanelModel.wakeLabel(cal.date(byAdding: .day, value: 1, to: cal.date(bySettingHour: 9, minute: 0, second: 0, of: n)!)!, now: n) == "Tomorrow 9:00", "wake label tomorrow")
+
+        let unloaded = DemoData.makeModel()
+        check(!unloaded.isAllClear, "no all-done state before data arrives")
+
+        let m = DemoData.makeModel()
+        var counts: [Int] = []
+        m.onCountChange = { counts.append($0) }
+        m.apply(DemoData.panelData)
+        m.panelDidOpen()
+        check(!m.isAllClear && m.showsTabDoneHint, "demo: not all clear, hint shown (2 entries)")
+
+        // guard while snoozing
+        let start = m.states
+        m.handle(.right)
+        m.handle(.doneTab); m.handle(.doneAll)
+        check(m.states == start && m.ui.snoozeStep == 1 && !m.showsTabDoneHint, "bulk done does nothing while snoozing")
+        m.handle(.escape)
+
+        // tab done: exactly the active tab's visible entries, selection and tab come back with one undo
+        m.handle(.down)
+        let selBefore = m.ui.selected
+        let directKeys = m.entries(.direct).map(\.key)
+        m.handle(.doneTab)
+        check(directKeys.count == 2 && directKeys.allSatisfy { m.states[$0]?.doneAt == DemoData.now }, "tab done writes doneAt for the tab's entries")
+        check(m.states.filter { !directKeys.contains($0.key) } == start.filter { !directKeys.contains($0.key) }, "tab done leaves other entries alone")
+        check(m.entries(.direct).isEmpty && m.totalCount == 10 && !m.isAllClear, "tab empty, others not: per-tab empty state")
+        check(m.toast?.text == "2 marked done" && m.toast?.canUndo == true, "tab done toast")
+        m.handle(.doneTab)
+        check(m.toast?.text == "2 marked done", "tab done on the now empty tab does nothing")
+        m.handle(.undo)
+        check(m.states == start, "one undo restores every state of the batch")
+        check(m.ui.tab == .direct && m.ui.selected == selBefore && selBefore == "acme/api#902", "undo restores tab and selection")
+        check(m.toast?.text == "2 restored" && !m.canUndo, "undo toast, one step only")
+
+        // a snoozed entry is not visible, so it stays out of the batch and gives the "Next:" line
+        let snoozedKey = m.ui.selected ?? ""
+        m.handle(.right); m.handle(.right); m.handle(.enter)
+        check(m.states[snoozedKey]?.snoozedUntil != nil, "snoozed \(snoozedKey)")
+        let wake = m.states[snoozedKey]?.snoozedUntil
+        m.selectTab(.team); m.handle(.down)
+        let teamSel = m.ui.selected
+        let beforeAll = m.states
+        let visible = TriageTab.allCases.flatMap { m.entries($0).map(\.key) }
+        m.handle(.doneAll)
+        check(visible.count == 11 && visible.allSatisfy { m.states[$0]?.doneAt == DemoData.now }, "everything done writes doneAt for every visible entry")
+        check(m.states[snoozedKey] == beforeAll[snoozedKey], "a snoozed entry is not marked done")
+        check(m.totalCount == 0 && m.isAllClear && counts.last == 0, "all clear: global state, menu bar count 0")
+        check(m.toast?.text == "11 marked done in all tabs", "everything done toast")
+        check(wake != nil && m.nextWake == wake && m.nextWakeLine == "Next: \(PanelModel.wakeLabel(wake!, now: DemoData.now))", "next wake line")
+        m.handle(.undo)
+        check(same(m.states, beforeAll) && m.totalCount == 11, "one undo restores everything")
+        check(m.ui.tab == .team && m.ui.selected == teamSel && teamSel != nil, "undo restores the tab and selection of before")
+        check(!m.isAllClear, "not all clear after undo")
+        m.handle(.undo)
+        check(same(m.states, start), "the snooze is the next undo step")
+
+        // the menu items: same path, with the panel closed the tab is the one the panel would open on
+        m.panelDidClose()
+        let seen = m.states
+        m.selectTab(.mine)
+        let mine = m.entries(.mine).map(\.key)
+        m.markDone(allTabs: false)
+        check(mine.allSatisfy { m.states[$0]?.doneAt != nil } && m.entries(.direct).count == 2, "menu: mark tab done")
+        m.markDone(allTabs: true)
+        check(m.isAllClear && m.nextWake == nil, "menu: mark everything done; nothing snoozed, no next line")
+        m.handle(.undo); m.handle(.undo)
+        check(same(m.states, seen), "menu batches undo too")
     }
 
     private static func model() {

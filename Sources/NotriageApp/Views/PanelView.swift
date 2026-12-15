@@ -55,7 +55,9 @@ struct PanelView: View {
         let entries = model.entries(model.ui.tab)
         let format = model.timeFormat
         VStack(spacing: 2) {
-            if entries.isEmpty {
+            if model.isAllClear {
+                AllDoneState(nextLine: model.nextWakeLine)
+            } else if entries.isEmpty {
                 EmptyState()
             }
             ForEach(entries, id: \.key) { e in
@@ -82,11 +84,25 @@ private struct PanelHeightKey: PreferenceKey {
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
 }
 
+/// One tab is empty while others are not: a quiet one-liner.
 struct EmptyState: View {
     @Environment(\.palette) private var p
     var body: some View {
-        Text("Nothing here needs you.").font(.system(size: 13)).foregroundStyle(p.t2)
+        Text("Nothing here").font(.system(size: 13)).foregroundStyle(p.t2)
             .frame(maxWidth: .infinity).padding(.vertical, 40).padding(.horizontal, 16)
+    }
+}
+
+/// Every tab is empty: a calm line, and when the next snoozed entry comes back.
+struct AllDoneState: View {
+    var nextLine: String?
+    @Environment(\.palette) private var p
+    var body: some View {
+        VStack(spacing: 6) {
+            Text("All done. Nothing needs you right now.").font(.system(size: 14, weight: .medium)).foregroundStyle(p.t1)
+            if let nextLine { Text(nextLine).font(.system(size: 12)).monospacedDigit().foregroundStyle(p.t2) }
+        }
+        .frame(maxWidth: .infinity).padding(.vertical, 48).padding(.horizontal, 16)
     }
 }
 
@@ -132,21 +148,30 @@ struct TabBar: View {
 }
 
 /// Key hints that change with context, as in the mock.
+/// When they do not fit on one line, the least important go first: "Next tab" (the tab strip is right above), then "Open".
 struct BottomBar: View {
     let model: PanelModel
     @Environment(\.palette) private var p
 
     var body: some View {
-        HStack(spacing: 4) {
-            HStack(spacing: 4) { left }
-            Spacer(minLength: 8)
-            HStack(spacing: 4) { right }
+        ViewThatFits(in: .horizontal) {
+            bar(dropped: 0)
+            bar(dropped: 1)
+            bar(dropped: 2)
         }
         .padding(.vertical, 8).padding(.horizontal, 10)
         .overlay(alignment: .top) { Rectangle().fill(p.line).frame(height: 1) }
     }
 
-    @ViewBuilder private var left: some View {
+    private func bar(dropped: Int) -> some View {
+        HStack(spacing: 4) {
+            HStack(spacing: 4) { left(showOpen: dropped < 2) }
+            Spacer(minLength: 8)
+            HStack(spacing: 4) { right(showNextTab: dropped < 1) }
+        }
+    }
+
+    @ViewBuilder private func left(showOpen: Bool) -> some View {
         let ui = model.ui
         if ui.snoozeStep > 0, model.options.indices.contains(ui.snoozeStep - 1) {
             hint("←", "Sooner", .left)
@@ -154,17 +179,18 @@ struct BottomBar: View {
             hint("↵", "Snooze until \(inSentence(model.options[ui.snoozeStep - 1].label))", .enter)
         } else if ui.selected != nil {
             hint("→", "Snooze", .right)
-            hint("↵", "Open", .enter)
+            if showOpen { hint("↵", "Open", .enter) }
             if model.selectedIsCollapsible { hint("space", ui.selected.map { ui.expanded.contains($0) } == true ? "Collapse" : "Expand", .space) }
             hint("⌫", "Done", .delete)
+            if model.showsTabDoneHint { hint("⇧⌫", "All done", .doneTab) }
             if model.canUndo { hint("⌘Z", "Undo", .undo) }
         } else if model.canUndo {
             hint("⌘Z", "Undo", .undo)
         }
     }
 
-    @ViewBuilder private var right: some View {
-        if model.ui.snoozeStep > 0 { hint("esc", "Cancel", .escape) } else { hint("⇥", "Next tab", .nextTab) }
+    @ViewBuilder private func right(showNextTab: Bool) -> some View {
+        if model.ui.snoozeStep > 0 { hint("esc", "Cancel", .escape) } else if showNextTab { hint("⇥", "Next tab", .nextTab) }
     }
 
     private func hint(_ key: String, _ label: String, _ action: KeyAction) -> some View {

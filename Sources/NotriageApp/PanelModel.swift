@@ -45,7 +45,14 @@ final class PanelModel {
     private(set) var toast: Toast?
     private(set) var isOpen = false
     var ui = UIState()
-    private var undoStack: [ItemState] = []
+    /// One undo step: the states as they were before one action. A single done or snooze holds one state;
+    /// a bulk done holds every state of the batch plus the tab and selection to go back to.
+    struct UndoStep {
+        var states: [ItemState]
+        var tab: TriageTab?
+        var selected: String?
+    }
+    private var undoStack: [UndoStep] = []
     private var shownTabs: Set<TriageTab> = []
 
     @ObservationIgnored private let store: StateStore
@@ -77,6 +84,45 @@ final class PanelModel {
     var totalCount: Int { visible.values.reduce(0) { $0 + $1.count } }
     func entries(_ tab: TriageTab) -> [Entry] { visible[tab] ?? [] }
     var optionLabels: [String] { options.map(\.label) }
+
+    /// Every tab is empty (after a load): the panel shows the global "All done" state instead of the per-tab one.
+    var isAllClear: Bool { data != nil && totalCount == 0 }
+
+    /// The bottom bar offers "⇧⌫ All done" only when it saves keystrokes: 2 or more entries, no snooze in progress.
+    static func showsTabDoneHint(count: Int, snoozeStep: Int) -> Bool { count >= 2 && snoozeStep == 0 }
+    var showsTabDoneHint: Bool { Self.showsTabDoneHint(count: entries(ui.tab).count, snoozeStep: ui.snoozeStep) }
+
+    /// When the next snoozed entry of the current data wakes, if any.
+    var nextWake: Date? {
+        guard let data else { return nil }
+        let now = clock()
+        let keys = Set(data.snapshot.items.map(\.key) + data.snapshot.mentions.map { itemKey(repo: $0.repo, number: $0.number) })
+        return states.values.filter { $0.doneAt == nil && keys.contains($0.key) }.compactMap(\.snoozedUntil).filter { $0 > now }.min()
+    }
+
+    /// "Next: Tomorrow 9:00" under the global all-done line, nil when nothing is snoozed.
+    var nextWakeLine: String? { nextWake.map { "Next: \(Self.wakeLabel($0, now: clock()))" } }
+
+    /// Like the snooze options: "Today 16:00", "Tomorrow 9:00", "Thu 9:00", "3 Jan 9:00".
+    static func wakeLabel(_ date: Date, now: Date, calendar: Calendar = .current) -> String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.calendar = calendar
+        f.timeZone = calendar.timeZone
+        f.dateFormat = "H:mm"
+        let time = f.string(from: date)
+        let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: now), to: calendar.startOfDay(for: date)).day ?? 99
+        switch days {
+        case ...0: return "Today \(time)"
+        case 1: return "Tomorrow \(time)"
+        case 2..<7: f.dateFormat = "EEE"
+        default: f.dateFormat = "d MMM"
+        }
+        return "\(f.string(from: date)) \(time)"
+    }
+
+    /// Toast after a bulk done: "5 marked done", "1 marked done", "12 marked done in all tabs".
+    static func batchToast(count: Int, allTabs: Bool) -> String { "\(count) marked done" + (allTabs ? " in all tabs" : "") }
 
     func timeline(for entry: Entry) -> EntryTimeline {
         let all = data?.timelines[entry.key] ?? []
@@ -181,11 +227,12 @@ final class PanelModel {
 
     func handle(_ key: KeyAction) {
         if key == .right && ui.snoozeStep == 0 { options = makeOptions(clock()) }
+        let before = KeyReducer.normalized(ui, navContext)
         let (next, effect) = KeyReducer.reduce(ui, key, navContext)
         ui = next
         shownTabs.insert(ui.tab)
         if ui.snoozeStep > 0 { toast = nil }
-        if let effect { perform(effect) }
+        if let effect { perform(effect, before: before) }
     }
 
     func select(_ key: String) {
@@ -201,13 +248,24 @@ final class PanelModel {
         shownTabs.insert(tab)
     }
 
+    /// The menu bar item's "Mark Tab Done" / "Mark Everything Done": the same path as the keys.
+    /// With the panel closed, the tab acted on is the one the panel would open on.
+    func markDone(allTabs: Bool) {
+        if !isOpen, entries(ui.tab).isEmpty, let first = TriageTab.allCases.first(where: { !entries($0).isEmpty }) {
+            ui.tab = first
+            ui = KeyReducer.normalized(ui, navContext)
+        }
+        handle(allTabs ? .doneAll : .doneTab)
+    }
+
     /// A click on a snooze label: confirm that option.
     func pickSnooze(_ step: Int) {
         ui.snoozeStep = step
         handle(.enter)
     }
 
-    private func perform(_ effect: Effect) {
+    /// `before` is the UI state as it was when the key came, for the undo of a bulk done.
+    private func perform(_ effect: Effect, before: UIState) {
         let now = clock()
         switch effect {
         case .open(let key):
@@ -218,6 +276,16 @@ final class PanelModel {
             write(s)
             recompute()
             show("Marked done", canUndo: true)
+        case .doneBatch(let keys, let allTabs):
+            // `ui` was already moved on by the reducer; undo goes back to the tab and selection from before the key.
+            let previous = keys.map { states[$0] ?? ItemState(key: $0) }
+            undoStack.append(UndoStep(states: previous, tab: before.tab, selected: before.selected))
+            for var s in previous {
+                s.doneAt = now
+                write(s)
+            }
+            recompute()
+            show(Self.batchToast(count: keys.count, allTabs: allTabs), canUndo: true)
         case .snooze(let key, let index):
             guard options.indices.contains(index) else { return }
             let option = options[index]
@@ -229,15 +297,20 @@ final class PanelModel {
             recompute()
             show("Snoozed until \(inSentence(option.label))", canUndo: true)
         case .undo:
-            guard let previous = undoStack.popLast() else { return }
-            write(previous)
+            guard let step = undoStack.popLast() else { return }
+            for s in step.states { write(s) }
             recompute()
-            if let tab = TriageTab.allCases.first(where: { entries($0).contains { $0.key == previous.key } }) {
+            if let tab = step.tab {
                 ui.tab = tab
-                ui.selected = previous.key
+                ui.selected = step.selected
+                ui = KeyReducer.normalized(ui, navContext)
+                shownTabs.insert(tab)
+            } else if let key = step.states.first?.key, let tab = TriageTab.allCases.first(where: { entries($0).contains { $0.key == key } }) {
+                ui.tab = tab
+                ui.selected = key
                 shownTabs.insert(tab)
             }
-            show("Restored", canUndo: false)
+            show(step.states.count > 1 ? "\(step.states.count) restored" : "Restored", canUndo: false)
         case .close:
             onClose()
         }
@@ -253,7 +326,7 @@ final class PanelModel {
     /// Pushes the current state on the undo stack and returns it for editing.
     private func remember(_ key: String) -> ItemState {
         let current = states[key] ?? ItemState(key: key)
-        undoStack.append(current)
+        undoStack.append(UndoStep(states: [current]))
         return current
     }
 

@@ -150,32 +150,25 @@ struct CommentRow: View {
     }
 }
 
+/// A comment body, rendered as Markdown, capped at about 12 lines with a "Show more" link.
 struct Bubble: View {
     let text: String
     @Environment(\.palette) private var p
 
     var body: some View {
-        Text(Self.markdown(text))
-            .font(.system(size: 13))
-            .foregroundStyle(p.t1)
-            .lineSpacing(1.5)
-            .lineLimit(Self.maxLines)
-            .truncationMode(.tail)
-            .fixedSize(horizontal: false, vertical: true)
-            .padding(.vertical, 7).padding(.horizontal, 10)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: 10).fill(p.bub))
-            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(p.bubline, lineWidth: 1))
+        CappedHeight(cap: Self.maxHeight) {
+            MarkdownView(source: text)
+                .foregroundStyle(p.t1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.vertical, 7).padding(.horizontal, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 10).fill(p.bub))
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(p.bubline, lineWidth: 1))
     }
 
-    /// Long comments (bot reports, pasted code) are cut; Enter opens the full thread.
-    static let maxLines = 8
-
-    /// Inline markdown (so `code` shows in a monospaced font); plain text when it does not parse.
-    static func markdown(_ s: String) -> AttributedString {
-        let opts = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        return (try? AttributedString(markdown: s, options: opts)) ?? AttributedString(s)
-    }
+    /// About 12 lines of 13 pt text; long comments (bot reports, pasted code) fade out there.
+    static let maxHeight: CGFloat = 212
 }
 
 /// "N earlier events · Mon 11:02 to today 11:50"; Space or a click shows them.

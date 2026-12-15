@@ -67,8 +67,7 @@ let timelineWindow = 60
 let reviewCommentsPerReview = 50
 /// Status contexts read for the derived CI event.
 let checkContextsRead = 100
-/// Bodies longer than this are cut.
-let timelineBodyLimit = 500
+// Bodies are cut by `cleanMarkdownBody` (Markdown.swift) to `markdownBodyCharacterLimit` / `markdownBodyLineLimit`.
 
 private final class BatchCollector: @unchecked Sendable {
     private let lock = NSLock()
@@ -95,7 +94,7 @@ fragment TimelinePR on PullRequest {
     pageInfo { hasPreviousPage }
     nodes {
       __typename
-      ... on IssueComment { id url bodyText createdAt author { login } }
+      ... on IssueComment { id url body createdAt author { login } }
       ... on ReviewRequestedEvent { id createdAt \(actorFields) requestedReviewer { __typename ... on User { login } ... on Bot { login } ... on Mannequin { login } ... on Team { slug organization { login } } } }
       ... on PullRequestCommit { id url commit { oid committedDate author { name user { login } } } }
       ... on HeadRefForcePushedEvent { id createdAt \(actorFields) }
@@ -108,8 +107,8 @@ fragment TimelinePR on PullRequest {
   reviews(last: \(timelineWindow)) {
     pageInfo { hasPreviousPage }
     nodes {
-      id url state bodyText submittedAt createdAt author { login }
-      comments(first: \(reviewCommentsPerReview)) { totalCount nodes { id url bodyText createdAt author { login } } }
+      id url state body submittedAt createdAt author { login }
+      comments(first: \(reviewCommentsPerReview)) { totalCount nodes { id url body createdAt author { login } } }
     }
   }
   commits(last: 1) {
@@ -124,7 +123,7 @@ fragment TimelineIssue on Issue {
     pageInfo { hasPreviousPage }
     nodes {
       __typename
-      ... on IssueComment { id url bodyText createdAt author { login } }
+      ... on IssueComment { id url body createdAt author { login } }
       ... on ClosedEvent { id createdAt url \(actorFields) }
       ... on ReopenedEvent { id createdAt \(actorFields) }
     }
@@ -164,7 +163,7 @@ struct TLNode: Decodable {
     var __typename: String
     var id: String?
     var url: String?
-    var bodyText: String?
+    var body: String?
     var createdAt: Date?
     var author: Login?
     var actor: Login?
@@ -175,7 +174,7 @@ struct TLNode: Decodable {
 struct TLComment: Decodable {
     var id: String
     var url: String?
-    var bodyText: String?
+    var body: String?
     var createdAt: Date?
     var author: Login?
 }
@@ -185,7 +184,7 @@ struct TLReview: Decodable {
     var id: String
     var url: String?
     var state: String
-    var bodyText: String?
+    var body: String?
     var submittedAt: Date?
     var createdAt: Date?
     var author: Login?
@@ -263,7 +262,7 @@ func timelineEvents(_ item: TLItem, ref: TimelineRef, viewer: String) -> [Timeli
         for review in reviews.all where review.state != "PENDING" {
             let actor = review.author?.login ?? "ghost"
             let at = review.submittedAt ?? review.createdAt
-            let body = plainBody(review.bodyText)
+            let body = cleanMarkdownBody(review.body)
             if let at {
                 switch review.state {
                 case "APPROVED":
@@ -281,7 +280,7 @@ func timelineEvents(_ item: TLItem, ref: TimelineRef, viewer: String) -> [Timeli
                 warn("\(ref.displayRef): a review has \(total) inline comments; only the first \(comments.count) are shown")
             }
             for comment in comments {
-                guard let body = plainBody(comment.bodyText), let at = comment.createdAt ?? at else { continue }
+                guard let body = cleanMarkdownBody(comment.body), let at = comment.createdAt ?? at else { continue }
                 reviewEvents.append(TimelineEvent(id: comment.id, kind: .comment, actor: comment.author?.login ?? "ghost", at: at, body: body, url: comment.url))
             }
         }
@@ -359,7 +358,7 @@ private func timelineEvent(_ node: TLNode, viewer: String) -> TimelineEvent? {
     let actor = node.actor?.login ?? "ghost"
     switch node.__typename {
     case "IssueComment":
-        guard let body = plainBody(node.bodyText) else { return nil }
+        guard let body = cleanMarkdownBody(node.body) else { return nil }
         return TimelineEvent(id: id, kind: .comment, actor: node.author?.login ?? "ghost", at: at, body: body, url: node.url)
     case "ReviewRequestedEvent":
         return TimelineEvent(id: id, kind: .reviewRequested, actor: actor, at: at, detail: requestedDetail(node.requestedReviewer, viewer: viewer))
@@ -386,30 +385,4 @@ func requestedDetail(_ reviewer: TLReviewer?, viewer: String) -> String {
     }
     guard let login = reviewer.login else { return "ghost" }
     return login.caseInsensitiveCompare(viewer) == .orderedSame ? "you" : login
-}
-
-/// Plain text for display: trimmed, trailing spaces and runs of blank lines removed, cut to about
-/// `timelineBodyLimit` characters. Nil when nothing is left.
-func plainBody(_ text: String?, limit: Int = timelineBodyLimit) -> String? {
-    guard let text else { return nil }
-    var lines: [String] = []
-    var lastBlank = false
-    for raw in text.replacingOccurrences(of: "\r\n", with: "\n").split(separator: "\n", omittingEmptySubsequences: false) {
-        let line = String(raw).replacingOccurrences(of: "\\s+$", with: "", options: .regularExpression)
-        let blank = line.trimmingCharacters(in: .whitespaces).isEmpty
-        if blank && lastBlank { continue }
-        lines.append(blank ? "" : line)
-        lastBlank = blank
-    }
-    var body = lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !body.isEmpty else { return nil }
-    if body.count > limit {
-        var cut = String(body.prefix(limit))
-        // Prefer to end on a word boundary when one is near.
-        if let space = cut.lastIndex(where: { $0 == " " || $0 == "\n" }), cut.distance(from: space, to: cut.endIndex) < 40 {
-            cut = String(cut[..<space])
-        }
-        body = cut.trimmingCharacters(in: .whitespacesAndNewlines) + "…"
-    }
-    return body
 }

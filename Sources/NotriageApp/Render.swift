@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 import NotriageCore
 
-/// `--render <file.png> [--live] [--tab <name>] [--dark|--light] [--snoozing N] [--select N] [--expand] [--toast <text>]`
+/// `--render <file.png> [--live] [--tab <name>] [--dark|--light] [--snoozing N] [--select N] [--expand] [--toast <text>] [--delete N] [--done-tab] [--all-done]`
 /// Renders the panel with demo data (or live data with --live) offscreen to a PNG (2x), so the look can be checked without a screen.
 @MainActor
 enum Renderer {
@@ -12,7 +12,7 @@ enum Renderer {
             return args[i + 1]
         }
         guard let out = value("--render") else {
-            FileHandle.standardError.write(Data("usage: --render <file.png> [--tab name] [--dark|--light] [--snoozing N] [--select N] [--expand] [--toast text]\n".utf8))
+            FileHandle.standardError.write(Data("usage: --render <file.png> [--tab name] [--dark|--light] [--snoozing N] [--select N] [--expand] [--toast text] [--delete N] [--done-tab] [--all-done]\n".utf8))
             return 2
         }
         let model: PanelModel
@@ -46,6 +46,16 @@ enum Renderer {
         if args.contains("--expand") { model.handle(.space) }
         if let n = value("--snoozing").flatMap(Int.init) {
             for _ in 0..<max(0, n) { model.handle(.right) }
+        }
+        // --done-tab: Shift+Backspace on the active tab. --all-done: snooze the selected entry to the second option, then
+        // Cmd+Shift+Backspace, so the global state with its "Next:" line shows. Both leave their toast up.
+        if let n = value("--delete").flatMap(Int.init) {
+            for _ in 0..<max(0, n) { model.handle(.delete) }
+        }
+        if args.contains("--done-tab") { model.handle(.doneTab) }
+        if args.contains("--all-done") {
+            model.handle(.right); model.handle(.right); model.handle(.enter)
+            model.handle(.doneAll)
         }
         if let text = value("--toast") { model.show(text, canUndo: true) }
 

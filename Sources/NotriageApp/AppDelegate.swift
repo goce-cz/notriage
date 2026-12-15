@@ -121,6 +121,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         refresh.target = self
         menu.addItem(refresh)
         menu.addItem(.separator())
+        menu.autoenablesItems = false
+        let tabDone = NSMenuItem(title: "Mark Tab Done", action: #selector(markTabDoneClicked), keyEquivalent: "")
+        tabDone.target = self
+        tabDone.isEnabled = model.totalCount > 0
+        menu.addItem(tabDone)
+        let allDone = NSMenuItem(title: "Mark Everything Done", action: #selector(markAllDoneClicked), keyEquivalent: "")
+        allDone.target = self
+        allDone.isEnabled = model.totalCount > 0
+        menu.addItem(allDone)
+        menu.addItem(.separator())
         let quit = NSMenuItem(title: "Quit Notriage", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         menu.addItem(quit)
         statusItem?.menu = menu
@@ -129,6 +139,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     @objc private func refreshClicked() { model.refresh() }
+    @objc private func markTabDoneClicked() { model.markDone(allTabs: false) }
+    @objc private func markAllDoneClicked() { model.markDone(allTabs: true) }
 
     // MARK: - Panel
 
