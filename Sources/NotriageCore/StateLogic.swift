@@ -11,13 +11,16 @@ import Foundation
 /// - Labels: "Today 16:00", "Tomorrow 9:00", otherwise the English short weekday ("Thu 9:00"). Hours are not
 ///   zero-padded, minutes are. Everything (day boundaries, weekdays, labels) uses `calendar` and its time zone.
 ///   Weekday numbering assumes a Gregorian-style calendar (1 = Sunday ... 7 = Saturday).
-public func snoozeOptions(_ presets: [SnoozePreset] = SnoozePreset.defaults, now: Date, calendar: Calendar = .current) -> [SnoozeOption] {
+/// - With `workingDaysOnly == false`, `dayOffset` counts calendar days instead (+1 on Friday is Saturday).
+public func snoozeOptions(_ presets: [SnoozePreset] = SnoozePreset.defaults, now: Date, calendar: Calendar = .current,
+                          workingDaysOnly: Bool = true) -> [SnoozeOption] {
     let today = calendar.startOfDay(for: now)
     var seen = Set<Date>()
     var options: [SnoozeOption] = []
     for preset in presets {
         guard preset.dayOffset >= 0,
-              let day = workingDay(after: today, offset: preset.dayOffset, calendar: calendar),
+              let day = workingDaysOnly ? workingDay(after: today, offset: preset.dayOffset, calendar: calendar)
+                                        : calendarDay(after: today, offset: preset.dayOffset, calendar: calendar),
               let until = calendar.date(bySettingHour: preset.hour, minute: preset.minute, second: 0, of: day),
               until > now, !seen.contains(until) else { continue }
         seen.insert(until)
@@ -38,6 +41,16 @@ private func workingDay(after today: Date, offset: Int, calendar: Calendar) -> D
         if weekday != 1 && weekday != 7 { remaining -= 1 }
     }
     return day
+}
+
+/// Start of the day `offset` calendar days after `today`.
+private func calendarDay(after today: Date, offset: Int, calendar: Calendar) -> Date? {
+    calendar.date(byAdding: .day, value: offset, to: today).map { calendar.startOfDay(for: $0) }
+}
+
+/// `snoozeOptions` driven by the snooze settings (presets and working-days mode).
+public func snoozeOptions(_ settings: Settings.Snooze, now: Date, calendar: Calendar = .current) -> [SnoozeOption] {
+    snoozeOptions(settings.presets, now: now, calendar: calendar, workingDaysOnly: settings.workingDaysOnly)
 }
 
 private let englishShortWeekdays = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
@@ -69,7 +82,10 @@ private func snoozeLabel(_ until: Date, today: Date, calendar: Calendar, hour: I
 ///   b. a direct mention with the same key and `updatedAt > snoozedAt`;
 ///   c. the viewer's own pull request has `checks == .failure` and `checksWhenSnoozed != .failure`.
 ///   With `snoozedAt == nil`, rules a and b do not fire. An expired snooze hides nothing.
-public func applyState(_ tabs: [Tab: [Entry]], snapshot: Snapshot, states: [String: ItemState], now: Date) -> [Tab: [Entry]] {
+/// `settings.wake` switches each wake rule off individually; with `settings.done.reappearOnNewActivity == false`
+/// a done entry stays hidden whatever its `updatedAt`. Defaults reproduce the behaviour above.
+public func applyState(_ tabs: [Tab: [Entry]], snapshot: Snapshot, states: [String: ItemState], now: Date,
+                       settings: Settings = .init()) -> [Tab: [Entry]] {
     var itemsByKey: [String: Item] = [:]
     for item in snapshot.items where itemsByKey[item.key] == nil { itemsByKey[item.key] = item }
     let viewer = snapshot.viewer.lowercased()
@@ -78,28 +94,28 @@ public func applyState(_ tabs: [Tab: [Entry]], snapshot: Snapshot, states: [Stri
     for tab in Tab.allCases {
         result[tab] = (tabs[tab] ?? []).filter { entry in
             guard let s = states[entry.key] else { return true }
-            return !isHidden(entry, state: s, item: itemsByKey[entry.key], snapshot: snapshot, viewer: viewer, now: now)
+            return !isHidden(entry, state: s, item: itemsByKey[entry.key], snapshot: snapshot, viewer: viewer, now: now, settings: settings)
         }
     }
     return result
 }
 
-private func isHidden(_ entry: Entry, state s: ItemState, item: Item?, snapshot: Snapshot, viewer: String, now: Date) -> Bool {
-    if let doneAt = s.doneAt, entry.updatedAt <= doneAt { return true }
+private func isHidden(_ entry: Entry, state s: ItemState, item: Item?, snapshot: Snapshot, viewer: String, now: Date, settings: Settings) -> Bool {
+    if let doneAt = s.doneAt, entry.updatedAt <= doneAt || !settings.done.reappearOnNewActivity { return true }
     if let until = s.snoozedUntil, until > now {
-        return !woken(entry, state: s, item: item, snapshot: snapshot, viewer: viewer)
+        return !woken(entry, state: s, item: item, snapshot: snapshot, viewer: viewer, wake: settings.wake)
     }
     return false
 }
 
-private func woken(_ entry: Entry, state s: ItemState, item: Item?, snapshot: Snapshot, viewer: String) -> Bool {
+private func woken(_ entry: Entry, state s: ItemState, item: Item?, snapshot: Snapshot, viewer: String, wake: Settings.Wake) -> Bool {
     if let snoozedAt = s.snoozedAt {
         // a. review (re)requested from the viewer
-        if let item, item.reviewRequests.contains(where: { $0.user?.lowercased() == viewer && $0.at > snoozedAt }) { return true }
+        if wake.onReviewRequest, let item, item.reviewRequests.contains(where: { $0.user?.lowercased() == viewer && $0.at > snoozedAt }) { return true }
         // b. direct mention
-        if snapshot.mentions.contains(where: { $0.isDirect && itemKey(repo: $0.repo, number: $0.number) == entry.key && $0.updatedAt > snoozedAt }) { return true }
+        if wake.onDirectMention, snapshot.mentions.contains(where: { $0.isDirect && itemKey(repo: $0.repo, number: $0.number) == entry.key && $0.updatedAt > snoozedAt }) { return true }
     }
     // c. own pull request turned red
-    if let item, item.isPullRequest, item.author.lowercased() == viewer, item.checks == .failure, s.checksWhenSnoozed != .failure { return true }
+    if wake.onOwnCIFailure, let item, item.isPullRequest, item.author.lowercased() == viewer, item.checks == .failure, s.checksWhenSnoozed != .failure { return true }
     return false
 }

@@ -1,0 +1,257 @@
+import Foundation
+
+/// User settings. Every field defaults to the app's built-in behaviour, so `Settings()` changes nothing.
+///
+/// Decoding is forgiving about shape: a missing key (or group) takes its default and unknown keys are ignored,
+/// so files written by older or newer versions keep working. A value of the wrong type, an unknown enum value
+/// or malformed JSON makes the whole file invalid; `SettingsStore.load()` then returns defaults plus the error.
+public struct Settings: Codable, Equatable, Sendable {
+    public var rules = Rules()
+    public var wake = Wake()
+    public var done = Done()
+    public var snooze = Snooze()
+    public var sync = Sync()
+    public var notifications = Notifications()
+    public var ai = AI()
+
+    public init(rules: Rules = .init(), wake: Wake = .init(), done: Done = .init(), snooze: Snooze = .init(),
+                sync: Sync = .init(), notifications: Notifications = .init(), ai: AI = .init()) {
+        self.rules = rules; self.wake = wake; self.done = done; self.snooze = snooze
+        self.sync = sync; self.notifications = notifications; self.ai = ai
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = Settings.Defaults.value
+        rules = try c.value(.rules, d.rules)
+        wake = try c.value(.wake, d.wake)
+        done = try c.value(.done, d.done)
+        snooze = try c.value(.snooze, d.snooze)
+        sync = try c.value(.sync, d.sync)
+        notifications = try c.value(.notifications, d.notifications)
+        ai = try c.value(.ai, d.ai)
+    }
+
+    private enum Defaults { static let value = Settings() }
+
+    // MARK: Rules (which items land in which tab)
+
+    public struct Rules: Codable, Equatable, Sendable {
+        /// Someone else's draft never appears in Asked of you / Team / Assigned.
+        public var hideOthersDrafts = true
+        /// A team review request disappears once a teammate has reviewed (after the latest request).
+        /// When false, every request to one of the viewer's teams shows regardless of reviews.
+        public var teamHideWhenPickedUp = true
+        /// A teammate's plain comment review counts as picking the request up. When false, only
+        /// approved / changes-requested reviews do. Ignored when `teamHideWhenPickedUp` is false.
+        public var teamCommentCountsAsPickedUp = true
+        // Your PRs: reasons in priority order. A disabled reason is skipped and the next one is considered.
+        public var mineShowChangesRequested = true
+        public var mineShowFailingCI = true
+        public var mineShowOpenThreads = true
+        public var mineShowReadyToMerge = true
+        /// "Ready to merge" only when auto-merge is off (with auto-merge on, GitHub merges it for you).
+        public var mineReadyOnlyWithoutAutoMerge = true
+        /// Your own drafts can appear in Your PRs.
+        public var mineIncludeDrafts = true
+        public var assignedIncludeIssues = true
+        public var assignedIncludePullRequests = true
+        /// Mentions of one of your teams appear in Mentions.
+        public var showTeamMentions = true
+        /// Direct mentions on a draft pull request appear in Mentions (team mentions on drafts never do).
+        public var showDirectMentionsInDrafts = true
+
+        public init() {}
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            let d = Rules()
+            hideOthersDrafts = try c.value(.hideOthersDrafts, d.hideOthersDrafts)
+            teamHideWhenPickedUp = try c.value(.teamHideWhenPickedUp, d.teamHideWhenPickedUp)
+            teamCommentCountsAsPickedUp = try c.value(.teamCommentCountsAsPickedUp, d.teamCommentCountsAsPickedUp)
+            mineShowChangesRequested = try c.value(.mineShowChangesRequested, d.mineShowChangesRequested)
+            mineShowFailingCI = try c.value(.mineShowFailingCI, d.mineShowFailingCI)
+            mineShowOpenThreads = try c.value(.mineShowOpenThreads, d.mineShowOpenThreads)
+            mineShowReadyToMerge = try c.value(.mineShowReadyToMerge, d.mineShowReadyToMerge)
+            mineReadyOnlyWithoutAutoMerge = try c.value(.mineReadyOnlyWithoutAutoMerge, d.mineReadyOnlyWithoutAutoMerge)
+            mineIncludeDrafts = try c.value(.mineIncludeDrafts, d.mineIncludeDrafts)
+            assignedIncludeIssues = try c.value(.assignedIncludeIssues, d.assignedIncludeIssues)
+            assignedIncludePullRequests = try c.value(.assignedIncludePullRequests, d.assignedIncludePullRequests)
+            showTeamMentions = try c.value(.showTeamMentions, d.showTeamMentions)
+            showDirectMentionsInDrafts = try c.value(.showDirectMentionsInDrafts, d.showDirectMentionsInDrafts)
+        }
+    }
+
+    // MARK: Wake (what brings a snoozed entry back early)
+
+    public struct Wake: Codable, Equatable, Sendable {
+        /// Your review is (re-)requested after you snoozed.
+        public var onReviewRequest = true
+        /// You are mentioned by name after you snoozed.
+        public var onDirectMention = true
+        /// CI on your own pull request turns red after you snoozed.
+        public var onOwnCIFailure = true
+
+        public init() {}
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            let d = Wake()
+            onReviewRequest = try c.value(.onReviewRequest, d.onReviewRequest)
+            onDirectMention = try c.value(.onDirectMention, d.onDirectMention)
+            onOwnCIFailure = try c.value(.onOwnCIFailure, d.onOwnCIFailure)
+        }
+    }
+
+    // MARK: Done
+
+    public struct Done: Codable, Equatable, Sendable {
+        /// A done entry comes back when the item is updated after it was marked done.
+        /// When false it stays hidden until the user undoes it.
+        public var reappearOnNewActivity = true
+
+        public init() {}
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            reappearOnNewActivity = try c.value(.reappearOnNewActivity, Done().reappearOnNewActivity)
+        }
+    }
+
+    // MARK: Snooze
+
+    public struct Snooze: Codable, Equatable, Sendable {
+        public var presets: [SnoozePreset] = SnoozePreset.defaults
+        /// Preset day offsets skip Saturday and Sunday. When false they count calendar days.
+        public var workingDaysOnly = true
+
+        public init() {}
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            let d = Snooze()
+            presets = try c.value(.presets, d.presets)
+            workingDaysOnly = try c.value(.workingDaysOnly, d.workingDaysOnly)
+        }
+    }
+
+    // MARK: Sync
+
+    public struct Sync: Codable, Equatable, Sendable {
+        public static let allowedSeconds: ClosedRange<Int> = 30...3600
+        /// As stored; use `clampedIntervalSeconds` when scheduling.
+        public var intervalSeconds = 120
+
+        public init() {}
+
+        /// `intervalSeconds` limited to `allowedSeconds` (30 s to 1 h).
+        public var clampedIntervalSeconds: Int { Sync.clamp(intervalSeconds) }
+        public static func clamp(_ seconds: Int) -> Int { min(max(seconds, allowedSeconds.lowerBound), allowedSeconds.upperBound) }
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            intervalSeconds = try c.value(.intervalSeconds, Sync().intervalSeconds)
+        }
+    }
+
+    // MARK: Notifications
+
+    public struct Notifications: Codable, Equatable, Sendable {
+        public var bannersEnabled = false
+
+        public init() {}
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            bannersEnabled = try c.value(.bannersEnabled, Notifications().bannersEnabled)
+        }
+    }
+
+    // MARK: AI (not used yet; the three features apply only when provider != .off)
+
+    public enum AIProvider: String, Codable, CaseIterable, Sendable {
+        case off, claudeCLI, codexCLI
+    }
+
+    public struct AI: Codable, Equatable, Sendable {
+        public var provider: AIProvider = .off
+        /// nil = the tool's default model.
+        public var model: String? = nil
+        public var startHereSummary = true
+        public var entrySummaries = true
+        public var setAsideUnimportant = true
+
+        public init() {}
+
+        public var isEnabled: Bool { provider != .off }
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            let d = AI()
+            provider = try c.value(.provider, d.provider)
+            model = try c.decodeIfPresent(String.self, forKey: .model)
+            startHereSummary = try c.value(.startHereSummary, d.startHereSummary)
+            entrySummaries = try c.value(.entrySummaries, d.entrySummaries)
+            setAsideUnimportant = try c.value(.setAsideUnimportant, d.setAsideUnimportant)
+        }
+    }
+}
+
+private extension KeyedDecodingContainer {
+    /// The value under `key`, or `fallback` when the key is missing or null. A present value of the wrong type throws.
+    func value<T: Decodable>(_ key: Key, _ fallback: T) throws -> T {
+        try decodeIfPresent(T.self, forKey: key) ?? fallback
+    }
+}
+
+// MARK: - Persistence
+
+/// Reads and writes settings as pretty-printed JSON, so the file can be read and edited by hand.
+public final class SettingsStore: Sendable {
+    public let url: URL
+
+    public init(url: URL = SettingsStore.defaultPath()) { self.url = url }
+
+    /// ~/Library/Application Support/Notriage/settings.json
+    public static func defaultPath() -> URL {
+        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support")
+        return support.appendingPathComponent("Notriage", isDirectory: true).appendingPathComponent("settings.json")
+    }
+
+    /// Never throws. A missing file gives defaults and no error. An unreadable or invalid file gives defaults
+    /// and the error, for the caller to show; the caller should not save over that file without the user's say.
+    public func load() -> (settings: Settings, error: Error?) {
+        let data: Data
+        do {
+            data = try Data(contentsOf: url)
+        } catch let e as CocoaError where e.code == .fileReadNoSuchFile {
+            return (Settings(), nil)
+        } catch {
+            return (Settings(), error)
+        }
+        do {
+            return (try SettingsStore.decode(data), nil)
+        } catch {
+            return (Settings(), error)
+        }
+    }
+
+    /// Writes atomically, creating the directory if needed.
+    public func save(_ settings: Settings) throws {
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try SettingsStore.encode(settings).write(to: url, options: .atomic)
+    }
+
+    public static func encode(_ settings: Settings) throws -> Data {
+        let e = JSONEncoder()
+        e.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        var data = try e.encode(settings)
+        data.append(0x0A)  // trailing newline, friendlier for editors
+        return data
+    }
+
+    public static func decode(_ data: Data) throws -> Settings {
+        try JSONDecoder().decode(Settings.self, from: data)
+    }
+}

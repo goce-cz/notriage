@@ -2,7 +2,8 @@ import Foundation
 
 /// Turns a snapshot into the entries of each tab. Pure: no I/O, no clock, no globals.
 /// Every Tab is present as a key; tabs with nothing in them map to an empty array.
-public func triage(_ snapshot: Snapshot) -> [Tab: [Entry]] {
+/// `settings` defaults to the built-in behaviour.
+public func triage(_ snapshot: Snapshot, settings: Settings.Rules = .init()) -> [Tab: [Entry]] {
     let v = snapshot.viewer.lowercased()
     var result: [Tab: [Entry]] = [:]
     for tab in Tab.allCases { result[tab] = [] }
@@ -11,8 +12,8 @@ public func triage(_ snapshot: Snapshot) -> [Tab: [Entry]] {
     for item in snapshot.items {
         let isMine = same(item.author, v)
         // Rule 0: someone else's draft never appears in tabs 1 to 4.
-        if item.isDraft && !isMine { continue }
-        guard let (tab, reason, tone) = classify(item, viewer: v, teamMembers: snapshot.teamMembers) else { continue }
+        if item.isDraft && !isMine && settings.hideOthersDrafts { continue }
+        guard let (tab, reason, tone) = classify(item, viewer: v, teamMembers: snapshot.teamMembers, settings: settings) else { continue }
         result[tab, default: []].append(entry(tab, item, reason, tone))
         shown.insert(key(item.repo, item.number))
     }
@@ -24,6 +25,8 @@ public func triage(_ snapshot: Snapshot) -> [Tab: [Entry]] {
         let k = key(m.repo, m.number)
         if shown.contains(k) { continue }
         if m.isDraft && !m.isDirect { continue }
+        if m.isDraft && m.isDirect && !settings.showDirectMentionsInDrafts { continue }
+        if !m.isDirect && !settings.showTeamMentions { continue }
         let e = Entry(tab: .mention, repo: m.repo, number: m.number, title: m.title, url: m.url,
                       reason: m.isDirect ? "You were mentioned" : "Your team was mentioned", tone: .neutral, updatedAt: m.updatedAt)
         if let i = mentionIndex[k] {
@@ -41,27 +44,30 @@ public func triage(_ snapshot: Snapshot) -> [Tab: [Entry]] {
 
 // MARK: - Tabs 1 to 4, in precedence order
 
-private func classify(_ item: Item, viewer v: String, teamMembers: [String: [String]]) -> (Tab, String, Tone)? {
+private func classify(_ item: Item, viewer v: String, teamMembers: [String: [String]], settings: Settings.Rules) -> (Tab, String, Tone)? {
     let isMine = same(item.author, v)
 
-    if item.isPullRequest && !isMine && !item.isDraft {
+    // Others' drafts only get here when hideOthersDrafts is off; then they are treated like any other PR.
+    if item.isPullRequest && !isMine && (!item.isDraft || !settings.hideOthersDrafts) {
         // 1. direct
         if item.requestedUsers.contains(where: { same($0, v) }) {
             return (.direct, directReason(item, viewer: v), .review)
         }
         // 2. team
-        if let team = item.requestedTeams.first(where: { waitingTeam($0, item: item, viewer: v, teamMembers: teamMembers) }) {
+        if let team = item.requestedTeams.first(where: { waitingTeam($0, item: item, viewer: v, teamMembers: teamMembers, settings: settings) }) {
             return (.team, "\(item.author) asked @\(team.key)", .review)
         }
     }
 
     // 3. mine
-    if item.isPullRequest && isMine, let (reason, tone) = mineStatus(item, viewer: v) {
+    if item.isPullRequest && isMine && (!item.isDraft || settings.mineIncludeDrafts),
+       let (reason, tone) = mineStatus(item, viewer: v, settings: settings) {
         return (.mine, reason, tone)
     }
 
     // 4. assigned
-    if !isMine && item.assignees.contains(where: { same($0, v) }) {
+    let assignedKindShown = item.isPullRequest ? settings.assignedIncludePullRequests : settings.assignedIncludeIssues
+    if !isMine && assignedKindShown && item.assignees.contains(where: { same($0, v) }) {
         return (.assigned, item.isPullRequest ? "Assigned to you" : "Issue assigned to you", .neutral)
     }
     return nil
@@ -76,15 +82,17 @@ private func directReason(_ item: Item, viewer v: String) -> String {
 }
 
 /// True when `team` is the viewer's team and nobody on it has picked the review up yet.
-private func waitingTeam(_ team: TeamRef, item: Item, viewer v: String, teamMembers: [String: [String]]) -> Bool {
+private func waitingTeam(_ team: TeamRef, item: Item, viewer v: String, teamMembers: [String: [String]], settings: Settings.Rules) -> Bool {
     guard let members = lookup(team, in: teamMembers) else {
         return true  // membership unreadable: assume it is ours and still waiting
     }
     guard members.contains(where: { same($0, v) }) else { return false }
+    if !settings.teamHideWhenPickedUp { return true }
     let others = Set(members.map { $0.lowercased() }).subtracting([v, item.author.lowercased()])
     let lastRequest = item.reviewRequests.filter { $0.team.map { same($0.key, team.key) } ?? false }.map(\.at).max()
     let pickedUp = item.reviews.contains { r in
         others.contains(r.author.lowercased()) && (lastRequest.map { r.submittedAt > $0 } ?? true)
+            && (settings.teamCommentCountsAsPickedUp || r.state == .approved || r.state == .changesRequested)
     }
     return !pickedUp
 }
@@ -94,21 +102,21 @@ private func lookup(_ team: TeamRef, in teamMembers: [String: [String]]) -> [Str
     return teamMembers.first(where: { same($0.key, team.key) })?.value
 }
 
-private func mineStatus(_ item: Item, viewer v: String) -> (String, Tone)? {
+private func mineStatus(_ item: Item, viewer v: String, settings: Settings.Rules) -> (String, Tone)? {
     let open = item.threads.filter { !$0.isResolved && !($0.lastCommentAuthor.map { same($0, v) } ?? false) }.count
     let threadText = open == 1 ? "1 open thread" : "\(open) open threads"
 
-    if item.reviewDecision == .changesRequested {
+    if settings.mineShowChangesRequested && item.reviewDecision == .changesRequested {
         let reviewer = item.reviews.enumerated()
             .filter { $0.element.state == .changesRequested }
             .max { ($0.element.submittedAt, $0.offset) < ($1.element.submittedAt, $1.offset) }?.element.author
         let head = reviewer.map { "\($0) requested changes" } ?? "Changes requested"
         return (open > 0 ? "\(head), \(threadText)" : head, .blocked)
     }
-    if item.checks == .failure { return ("CI is failing", .blocked) }
-    if open > 0 { return (threadText, .blocked) }
-    if item.reviewDecision == .approved, item.mergeable == true, item.checks != .failure, item.checks != .pending,
-       !item.autoMergeEnabled, !item.isDraft {
+    if settings.mineShowFailingCI && item.checks == .failure { return ("CI is failing", .blocked) }
+    if settings.mineShowOpenThreads && open > 0 { return (threadText, .blocked) }
+    if settings.mineShowReadyToMerge, item.reviewDecision == .approved, item.mergeable == true, item.checks != .failure, item.checks != .pending,
+       !(item.autoMergeEnabled && settings.mineReadyOnlyWithoutAutoMerge), !item.isDraft {
         // Latest review per author (reviews are oldest first; later entries win, ties keep list order).
         var latest: [String: (Int, Review)] = [:]
         for (i, r) in item.reviews.enumerated() {
