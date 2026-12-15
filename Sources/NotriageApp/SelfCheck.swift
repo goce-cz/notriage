@@ -15,6 +15,10 @@ enum SelfCheck {
         reducer()
         model()
         bulkDone()
+        slideReducer()
+        slideAxis()
+        swipe()
+        gestureModel()
         print(failures == 0 ? "selfcheck: all passed" : "selfcheck: \(failures) failed")
         return failures == 0
     }
@@ -66,21 +70,194 @@ enum SelfCheck {
         (s, _) = KeyReducer.reduce(UIState(tab: .direct, selected: "a"), .prevTab, ctx); check(s.tab == .mention && s.selected == "m", "shift-tab wraps")
         let noOptions = NavContext(entries: ctx.entries, optionCount: 0, collapsible: [])
         (s, _) = KeyReducer.reduce(UIState(tab: .direct, selected: "a"), .right, noOptions); check(s.snoozeStep == 0, "no options, no snooze")
-        (s, e) = KeyReducer.reduce(UIState(tab: .direct, selected: "a", snoozeStep: 2), .undo, ctx); check(e == .undo && s.snoozeStep == 0, "undo")
+        (s, e) = KeyReducer.reduce(UIState(tab: .direct, selected: "a", slide: 2), .undo, ctx); check(e == .undo && s.snoozeStep == 0, "undo")
         // bulk done
         (s, e) = KeyReducer.reduce(UIState(tab: .direct, selected: "b"), .doneTab, ctx)
         check(e == .doneBatch(["a", "b"], allTabs: false) && s.tab == .direct && s.selected == nil, "shift-backspace: the active tab's entries")
         (s, e) = KeyReducer.reduce(UIState(tab: .team, selected: "c"), .doneAll, ctx)
         check(e == .doneBatch(["a", "b", "c", "m"], allTabs: true) && s.selected == nil, "cmd-shift-backspace: every tab's entries, in tab order")
-        (s, e) = KeyReducer.reduce(UIState(tab: .direct, selected: "a", snoozeStep: 1), .doneTab, ctx)
+        (s, e) = KeyReducer.reduce(UIState(tab: .direct, selected: "a", slide: 1), .doneTab, ctx)
         check(e == nil && s.snoozeStep == 1 && s.selected == "a", "tab done ignored while snoozing")
-        (s, e) = KeyReducer.reduce(UIState(tab: .direct, selected: "a", snoozeStep: 2), .doneAll, ctx)
+        (s, e) = KeyReducer.reduce(UIState(tab: .direct, selected: "a", slide: 2), .doneAll, ctx)
         check(e == nil && s.snoozeStep == 2, "everything done ignored while snoozing")
         (_, e) = KeyReducer.reduce(UIState(tab: .mine), .doneTab, ctx); check(e == nil, "tab done on an empty tab does nothing")
         let empty = NavContext(entries: [:], optionCount: 3, collapsible: [])
         (_, e) = KeyReducer.reduce(UIState(), .doneAll, empty); check(e == nil, "everything done with nothing visible does nothing")
         let dup = NavContext(entries: [.direct: ["a"], .mention: ["a", "m"]], optionCount: 0, collapsible: [])
         check(KeyReducer.allKeys(dup) == ["a", "m"], "a key in two tabs counts once")
+    }
+
+    /// The signed slide axis in the reducer: ... done <- rest -> option 1 -> option 2 ...
+    private static func slideReducer() {
+        let ctx = NavContext(entries: [.direct: ["a", "b"], .team: ["c"], .mine: [], .assigned: [], .mention: ["m"]], optionCount: 3, collapsible: [])
+        var s = UIState(tab: .direct, selected: "a")
+        var e: Effect?
+        (s, e) = KeyReducer.reduce(s, .left, ctx); check(s.slide == -1 && s.isDonePending && s.snoozeStep == 0 && e == nil, "left at rest: done pending")
+        (s, _) = KeyReducer.reduce(s, .left, ctx); check(s.slide == -1, "left stays at done")
+        (s, _) = KeyReducer.reduce(s, .right, ctx); check(s.slide == 0, "right from done: back to rest")
+        (s, _) = KeyReducer.reduce(s, .right, ctx); check(s.slide == 1, "right again: first option")
+        (s, _) = KeyReducer.reduce(s, .right, ctx); (s, _) = KeyReducer.reduce(s, .left, ctx); check(s.slide == 1, "left from option 2: option 1")
+        (s, _) = KeyReducer.reduce(s, .left, ctx); check(s.slide == 0, "left from the first option: rest")
+        (s, _) = KeyReducer.reduce(s, .left, ctx); check(s.slide == -1, "a further left: done pending")
+        (s, e) = KeyReducer.reduce(s, .escape, ctx); check(s.slide == 0 && e == nil, "esc at done: rest, panel stays")
+        (s, _) = KeyReducer.reduce(s, .left, ctx)
+        (s, e) = KeyReducer.reduce(s, .enter, ctx)
+        check(e == .done("a") && s.selected == "b" && s.slide == 0, "enter at done: done, selection moves on")
+        (s, _) = KeyReducer.reduce(UIState(tab: .direct, selected: "a", slide: -1), .down, ctx); check(s.slide == 0 && s.selected == "b", "moving cancels done pending")
+        (s, _) = KeyReducer.reduce(UIState(tab: .direct, selected: "a", slide: -1), .nextTab, ctx); check(s.slide == 0 && s.tab == .team, "tab cancels done pending")
+        (s, e) = KeyReducer.reduce(UIState(tab: .direct, selected: "a", slide: -1), .doneTab, ctx); check(e == nil && s.slide == -1, "tab done ignored while done pending")
+        (s, e) = KeyReducer.reduce(UIState(tab: .direct, selected: "a", slide: -1), .delete, ctx); check(e == .done("a") && s.slide == 0, "backspace while done pending: done")
+        (s, e) = KeyReducer.reduce(UIState(tab: .direct, selected: "a"), .delete, ctx); check(e == .done("a"), "backspace at rest: done right away")
+        (s, _) = KeyReducer.reduce(UIState(tab: .mine), .left, ctx); check(s.slide == 0, "no done pending without selection")
+        let noOptions = NavContext(entries: ctx.entries, optionCount: 0, collapsible: [])
+        (s, _) = KeyReducer.reduce(UIState(tab: .direct, selected: "a"), .left, noOptions); check(s.slide == -1, "done pending without snooze options")
+        (s, e) = KeyReducer.reduce(UIState(tab: .direct, selected: "a", slide: -1), .undo, ctx); check(e == .undo && s.slide == 0, "undo resets the slide")
+        // release (drag or swipe let go) and double click
+        (s, e) = KeyReducer.release(UIState(tab: .direct, selected: "a"), at: 2, ctx); check(e == .snooze("a", 1) && s.selected == "b" && s.slide == 0, "release at option 2: that snooze")
+        (s, e) = KeyReducer.release(UIState(tab: .direct, selected: "b"), at: -1, ctx); check(e == .done("b") && s.selected == "a", "release at done: done")
+        (s, e) = KeyReducer.release(UIState(tab: .direct, selected: "a", slide: 2), at: 0, ctx); check(e == nil && s.slide == 0 && s.selected == "a", "release under the first step: rest, nothing")
+        (_, e) = KeyReducer.release(UIState(tab: .direct, selected: "a"), at: 9, ctx); check(e == .snooze("a", 2), "release past the last option: the last option")
+        (_, e) = KeyReducer.release(UIState(tab: .direct, selected: "a"), at: -4, ctx); check(e == .done("a"), "release past done: done")
+        (s, e) = KeyReducer.doubleClick(UIState(tab: .direct, selected: "a", slide: 2), on: "b", ctx)
+        check(e == .open("b") && s.selected == "b" && s.slide == 0, "double click: select and open")
+        (_, e) = KeyReducer.doubleClick(UIState(tab: .direct, selected: "a"), on: "c", ctx); check(e == nil, "double click on an entry of another tab does nothing")
+    }
+
+    /// Drag distance to slide position, card position, axis lock and the double-click rule.
+    private static func slideAxis() {
+        let w = SlideAxis.step, lead = SlideAxis.lead
+        check(SlideAxis.offset(forSlide: 0) == 0 && SlideAxis.offset(forSlide: 1) == w + lead && SlideAxis.offset(forSlide: 2) == 2 * w + lead
+              && SlideAxis.offset(forSlide: -1) == -(w + lead), "rest offsets")
+        check(SlideAxis.offset(forSlide: 2) == 2 * Metrics.snoozeLabelWidth + 6, "the keyboard nudge (step * label width + 6)")
+        for n in -1...3 { check(SlideAxis.slide(forOffset: SlideAxis.offset(forSlide: n), optionCount: 3) == n, "a drag to the rest offset of \(n) is at \(n)") }
+        check(SlideAxis.slide(forOffset: w + lead - 0.5, optionCount: 3) == 0 && SlideAxis.slide(forOffset: -(w + lead) + 0.5, optionCount: 3) == 0, "under the first step: rest")
+        check(SlideAxis.slide(forOffset: 2 * w + lead - 0.5, optionCount: 3) == 1, "between steps: the step reached")
+        check(SlideAxis.slide(forOffset: 900, optionCount: 3) == 3 && SlideAxis.slide(forOffset: -900, optionCount: 3) == -1, "clamped at both ends")
+        check(SlideAxis.slide(forOffset: 900, optionCount: 0) == 0, "no options: no snooze by drag")
+        let high = SlideAxis.offset(forSlide: 3), low = SlideAxis.offset(forSlide: -1)
+        check(SlideAxis.visualOffset(forOffset: 40, optionCount: 3) == 40 && SlideAxis.visualOffset(forOffset: -12, optionCount: 3) == -12, "1:1 inside the range")
+        let past = [10, 40, 200, 2000].map { SlideAxis.visualOffset(forOffset: high + $0, optionCount: 3) }
+        check(zip(past, past.dropFirst()).allSatisfy { $0 < $1 } && past.allSatisfy { $0 > high && $0 < high + w }, "resistance past the last option, less than one step")
+        check(past[0] - high < 10, "resisted travel is less than the pointer's")
+        let before = SlideAxis.visualOffset(forOffset: low - 300, optionCount: 3)
+        check(before < low && before > low - w, "resistance past done")
+        check(SlideAxis.axis(3, 0) == .undecided && SlideAxis.axis(10, 2) == .horizontal && SlideAxis.axis(-10, 3) == .horizontal, "axis: horizontal")
+        check(SlideAxis.axis(2, 10) == .vertical && SlideAxis.axis(6, 5) == .vertical, "axis: vertical or diagonal is not ours")
+        check(DoubleClick.opensEntry(clickCount: 2, secondsSinceLinkOpened: nil) && !DoubleClick.opensEntry(clickCount: 1, secondsSinceLinkOpened: nil), "double click opens, single does not")
+        check(!DoubleClick.opensEntry(clickCount: 2, secondsSinceLinkOpened: 0.2) && DoubleClick.opensEntry(clickCount: 2, secondsSinceLinkOpened: 5), "not right after a link was opened")
+        check(!DoubleClick.opensEntry(clickCount: 3, secondsSinceLinkOpened: nil), "a triple click does not open twice")
+    }
+
+    private static func swipe() {
+        var t = SwipeTracker()
+        check(t.feed(phase: .began, momentum: false, dx: 2, dy: 0, canStart: true) == .pass, "swipe: too short to tell")
+        check(t.feed(phase: .changed, momentum: false, dx: 6, dy: 1, canStart: false) == .begin(8), "swipe: horizontal begins")
+        check(t.feed(phase: .changed, momentum: false, dx: 20, dy: 9, canStart: false) == .move(28) && t.isDragging, "swipe: moves, dy ignored once horizontal")
+        check(t.feed(phase: .ended, momentum: false, dx: 0, dy: 0, canStart: false) == .end(28), "swipe: ends at the total")
+        check(t.feed(phase: .other, momentum: true, dx: 30, dy: 0, canStart: false) == .consume, "swipe: its momentum is swallowed")
+        check(t.feed(phase: .began, momentum: false, dx: 0, dy: 10, canStart: true) == .pass, "vertical scroll passes")
+        check(t.feed(phase: .changed, momentum: false, dx: 30, dy: 0, canStart: true) == .pass, "a scroll that started vertical stays the list's")
+        check(t.feed(phase: .ended, momentum: false, dx: 0, dy: 0, canStart: true) == .pass, "and ends the list's")
+        check(t.feed(phase: .other, momentum: true, dx: 0, dy: 20, canStart: false) == .pass, "its momentum is the list's")
+        check(t.feed(phase: .began, momentum: false, dx: 20, dy: 0, canStart: false) == .pass, "not over an entry (or over a code block): passes")
+        check(t.feed(phase: .changed, momentum: false, dx: 20, dy: 0, canStart: true) == .pass, "and stays passing")
+        _ = t.feed(phase: .ended, momentum: false, dx: 0, dy: 0, canStart: false)
+        check(t.feed(phase: .began, momentum: false, dx: -10, dy: 0, canStart: true) == .begin(-10), "a left swipe begins at once")
+        t.abandon()
+        check(t.feed(phase: .changed, momentum: false, dx: -10, dy: 0, canStart: false) == .consume, "after esc the rest of the swipe is swallowed")
+        check(t.feed(phase: .ended, momentum: false, dx: 0, dy: 0, canStart: false) == .consume, "and its end does nothing")
+        check(t.feed(phase: .cancelled, momentum: false, dx: 0, dy: 0, canStart: false) == .pass, "idle again")
+        var c = SwipeTracker()
+        _ = c.feed(phase: .began, momentum: false, dx: 12, dy: 0, canStart: true)
+        check(c.feed(phase: .cancelled, momentum: false, dx: 0, dy: 0, canStart: false) == .cancel, "a cancelled swipe cancels")
+    }
+
+    /// The model's side: done pending by key, drags, double click.
+    private static func gestureModel() {
+        let m = DemoData.makeModel()
+        var opened: [String] = []
+        var closed = 0
+        m.onOpenURL = { opened.append($0) }
+        m.onClose = { closed += 1 }
+        m.apply(DemoData.panelData)
+        m.panelDidOpen()
+        let first = "acme/web#1482", second = "acme/api#902"
+        let start = m.states
+
+        // Left, Enter: marked done with toast and undo
+        m.handle(.left)
+        check(m.ui.isDonePending && !m.showsTabDoneHint && m.cardOffset(first) == SlideAxis.offset(forSlide: -1), "left: done pending, card nudged left")
+        m.handle(.enter)
+        check(m.states[first]?.doneAt == DemoData.now && m.entries(.direct).count == 1, "enter at done writes doneAt and hides")
+        check(m.toast?.text == "Marked done" && m.toast?.canUndo == true && m.ui.selected == second, "done toast offers undo")
+        m.handle(.undo)
+        check(m.states == start && m.ui.selected == first, "undo restores")
+        m.handle(.left); m.handle(.escape)
+        check(m.ui.slide == 0 && closed == 0, "esc at done pending does not close")
+        m.handle(.left); m.select(second)
+        check(m.ui.slide == 0 && m.ui.selected == second, "clicking another entry cancels done pending")
+        m.select(first)
+
+        // drag right to the second option and let go: that snooze
+        m.dragBegan(second)
+        check(m.ui.selected == second && m.isDragging(second), "dragging selects")
+        m.dragChanged(second, translation: 60)
+        check(m.ui.slide == 2 && m.cardOffset(second) == 60, "mid drag: at option 2, card 1:1")
+        m.dragChanged(second, translation: 500)
+        check(m.ui.slide == m.options.count && m.cardOffset(second) < SlideAxis.offset(forSlide: m.options.count) + SlideAxis.step, "past the last option: resisted")
+        m.dragChanged(second, translation: 60)
+        let pick = m.options[1]
+        m.dragEnded(second, translation: 60)
+        check(m.drag == nil && m.states[second]?.snoozedUntil == pick.until && m.toast?.text == "Snoozed until \(inSentence(pick.label))", "release at option 2 snoozes")
+        m.handle(.undo)
+        check(m.states == start, "undo drag snooze")
+
+        // drag left past the done step: done
+        m.dragBegan(first); m.dragChanged(first, translation: -45)
+        check(m.ui.slide == -1, "drag left: done pending")
+        m.dragEnded(first, translation: -45)
+        check(m.states[first]?.doneAt == DemoData.now && m.toast?.canUndo == true, "release at done marks done")
+        m.handle(.undo)
+
+        // a short drag: nothing
+        m.dragBegan(first); m.dragChanged(first, translation: 20)
+        check(m.ui.slide == 0, "under the first step: rest")
+        m.dragEnded(first, translation: 20)
+        check(m.states == start && m.ui.slide == 0 && m.drag == nil, "short drag springs back, nothing written")
+
+        // esc during a drag: back to rest, panel stays, the release does nothing
+        m.dragBegan(first); m.dragChanged(first, translation: 60)
+        m.handle(.escape)
+        check(m.ui.slide == 0 && closed == 0 && !m.isDragging(first) && m.cardOffset(first) == 0, "esc cancels the drag only")
+        m.dragChanged(first, translation: 90)
+        check(m.ui.slide == 0, "the cancelled drag no longer moves the card")
+        m.dragEnded(first, translation: 90)
+        check(m.states == start && m.drag == nil, "release after esc does nothing")
+
+        // a drag that vanishes without an end
+        m.dragBegan(first); m.dragChanged(first, translation: 40); m.dragAbandoned(first)
+        check(m.ui.slide == 0 && m.drag == nil && m.states == start, "abandoned drag: rest")
+
+        // a drag can pick up a keyboard nudge
+        m.handle(.right)
+        m.dragBegan(first); m.dragChanged(first, translation: 24)
+        check(m.ui.slide == 2, "drag from option 1 by one step: option 2")
+        m.dragEnded(first, translation: -100)
+        check(m.states[first]?.doneAt == DemoData.now, "dragged from option 1 back past rest to done: done")
+        m.handle(.undo)
+        check(m.states == start, "undo")
+
+        // label clicks
+        m.select(first); m.handle(.left); m.pickSlide(-1)
+        check(m.states[first]?.doneAt == DemoData.now, "clicking Done confirms")
+        m.handle(.undo)
+        m.handle(.right); m.handle(.right); m.pickSlide(1)
+        check(m.states[first]?.snoozedUntil == m.options[0].until, "clicking a snooze label confirms that option")
+        m.handle(.undo)
+
+        // double click
+        m.doubleClick(second)
+        check(m.ui.selected == second && opened == ["https://github.com/acme/api/pull/902"], "double click selects and opens")
     }
 
     /// Equal states, where a row with all fields nil counts as no row (as State.swift defines).
@@ -93,8 +270,8 @@ enum SelfCheck {
         check(PanelModel.batchToast(count: 5, allTabs: false) == "5 marked done", "toast text")
         check(PanelModel.batchToast(count: 1, allTabs: false) == "1 marked done", "toast text, singular")
         check(PanelModel.batchToast(count: 12, allTabs: true) == "12 marked done in all tabs", "toast text, all tabs")
-        check(!PanelModel.showsTabDoneHint(count: 0, snoozeStep: 0) && !PanelModel.showsTabDoneHint(count: 1, snoozeStep: 0), "no hint under 2 entries")
-        check(PanelModel.showsTabDoneHint(count: 2, snoozeStep: 0) && !PanelModel.showsTabDoneHint(count: 5, snoozeStep: 1), "hint from 2 entries, not while snoozing")
+        check(!PanelModel.showsTabDoneHint(count: 0, slide: 0) && !PanelModel.showsTabDoneHint(count: 1, slide: 0), "no hint under 2 entries")
+        check(PanelModel.showsTabDoneHint(count: 2, slide: 0) && !PanelModel.showsTabDoneHint(count: 5, slide: 1), "hint from 2 entries, not while snoozing")
         let cal = Calendar.current
         let n = DemoData.now
         check(PanelModel.wakeLabel(cal.date(bySettingHour: 16, minute: 0, second: 0, of: n)!, now: n) == "Today 16:00", "wake label today")

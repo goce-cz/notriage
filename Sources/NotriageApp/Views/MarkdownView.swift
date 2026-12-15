@@ -147,6 +147,9 @@ private struct HorizontalScroller<Content: View>: View {
             ScrollView(.horizontal, showsIndicators: false) { content }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .fixedSize(horizontal: false, vertical: true)
+                // A drag that starts here is not the card's (see EntrySlot): a child gesture wins over the parent's.
+                // It does nothing itself; clicks (no movement) still reach the entry, scrolling is wheel events.
+                .gesture(DragGesture(minimumDistance: SlideAxis.minimumDrag))
         }
     }
 }

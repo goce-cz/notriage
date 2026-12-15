@@ -61,22 +61,47 @@ struct PanelView: View {
                 EmptyState()
             }
             ForEach(entries, id: \.key) { e in
+                let key = e.key
                 EntrySlot(entry: e, timeline: model.timeline(for: e), format: format,
-                          isSelected: model.ui.selected == e.key, snoozeStep: model.ui.snoozeStep, optionLabels: model.optionLabels,
-                          onToggleEarlier: { model.select(e.key); model.handle(.space) },
-                          onPickSnooze: { model.pickSnooze($0) })
-                    .id(e.key)
-                    .onTapGesture { model.select(e.key) }
+                          isSelected: model.ui.selected == key, slide: model.slide(of: key), offset: model.cardOffset(key),
+                          isDragging: model.isDragging(key), optionLabels: model.optionLabels,
+                          onToggleEarlier: { model.select(key); model.handle(.space) },
+                          onPickSlide: { model.pickSlide($0) },
+                          onTap: { clicks in
+                              let since = model.linkOpenedAt.map { ProcessInfo.processInfo.systemUptime - $0 }
+                              if DoubleClick.opensEntry(clickCount: clicks, secondsSinceLinkOpened: since) {
+                                  model.doubleClick(key)
+                              } else {
+                                  model.select(key)
+                              }
+                          },
+                          drag: SlideDragHandlers(began: { model.dragBegan(key) },
+                                                  changed: { model.dragChanged(key, translation: $0) },
+                                                  ended: { model.dragEnded(key, translation: $0) },
+                                                  abandoned: { model.dragAbandoned(key) }))
+                    .id(key)
+                    .background(GeometryReader { g in Color.clear.preference(key: EntryFramesKey.self, value: [key: g.frame(in: .global)]) })
             }
         }
         .padding(.vertical, 8)
         .frame(maxWidth: .infinity, alignment: .top)
+        .onPreferenceChange(EntryFramesKey.self) { frames in MainActor.assumeIsolated { model.entryFrames = frames } }
+        // Links in comments open as usual; noting when lets a double click on a link leave the entry alone.
+        .environment(\.openURL, OpenURLAction { _ in
+            MainActor.assumeIsolated { model.linkOpenedAt = ProcessInfo.processInfo.systemUptime }
+            return .systemAction
+        })
     }
 }
 
 private struct ListHeightKey: PreferenceKey {
     static let defaultValue: CGFloat = 0
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
+}
+
+private struct EntryFramesKey: PreferenceKey {
+    static let defaultValue: [String: CGRect] = [:]
+    static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) { value.merge(nextValue()) { $1 } }
 }
 
 private struct PanelHeightKey: PreferenceKey {
@@ -173,7 +198,10 @@ struct BottomBar: View {
 
     @ViewBuilder private func left(showOpen: Bool) -> some View {
         let ui = model.ui
-        if ui.snoozeStep > 0, model.options.indices.contains(ui.snoozeStep - 1) {
+        if ui.isDonePending {
+            hint("→", "Back", .right)
+            hint("↵", "Done", .enter)
+        } else if ui.snoozeStep > 0, model.options.indices.contains(ui.snoozeStep - 1) {
             hint("←", "Sooner", .left)
             hint("→", "Later", .right)
             hint("↵", "Snooze until \(inSentence(model.options[ui.snoozeStep - 1].label))", .enter)
@@ -190,7 +218,7 @@ struct BottomBar: View {
     }
 
     @ViewBuilder private func right(showNextTab: Bool) -> some View {
-        if model.ui.snoozeStep > 0 { hint("esc", "Cancel", .escape) } else if showNextTab { hint("⇥", "Next tab", .nextTab) }
+        if model.ui.slide != 0 { hint("esc", "Cancel", .escape) } else if showNextTab { hint("⇥", "Next tab", .nextTab) }
     }
 
     private func hint(_ key: String, _ label: String, _ action: KeyAction) -> some View {

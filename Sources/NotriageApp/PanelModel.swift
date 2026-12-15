@@ -1,4 +1,5 @@
 import Foundation
+import CoreGraphics
 import Observation
 import NotriageCore
 
@@ -45,6 +46,21 @@ final class PanelModel {
     private(set) var toast: Toast?
     private(set) var isOpen = false
     var ui = UIState()
+    /// A pointer drag or trackpad swipe moving a card along the slide axis. `base` is where the card stood when it
+    /// started (a drag can pick up a keyboard nudge), `translation` how far the pointer has moved since.
+    struct Drag: Equatable {
+        var key: String
+        var base: CGFloat
+        var translation: CGFloat = 0
+        /// Esc (or another key) during the drag: the card went back to rest; the rest of the gesture does nothing.
+        var cancelled = false
+        var position: CGFloat { base + translation }
+    }
+    private(set) var drag: Drag?
+    /// Entry frames in the window (SwiftUI global space), for finding the entry under a trackpad swipe.
+    @ObservationIgnored var entryFrames: [String: CGRect] = [:]
+    /// When a link in a comment was last opened (system uptime), so a double click on a link does not also open the entry.
+    @ObservationIgnored var linkOpenedAt: Double?
     /// One undo step: the states as they were before one action. A single done or snooze holds one state;
     /// a bulk done holds every state of the batch plus the tab and selection to go back to.
     struct UndoStep {
@@ -88,9 +104,9 @@ final class PanelModel {
     /// Every tab is empty (after a load): the panel shows the global "All done" state instead of the per-tab one.
     var isAllClear: Bool { data != nil && totalCount == 0 }
 
-    /// The bottom bar offers "⇧⌫ All done" only when it saves keystrokes: 2 or more entries, no snooze in progress.
-    static func showsTabDoneHint(count: Int, snoozeStep: Int) -> Bool { count >= 2 && snoozeStep == 0 }
-    var showsTabDoneHint: Bool { Self.showsTabDoneHint(count: entries(ui.tab).count, snoozeStep: ui.snoozeStep) }
+    /// The bottom bar offers "⇧⌫ All done" only when it saves keystrokes: 2 or more entries, the card at rest.
+    static func showsTabDoneHint(count: Int, slide: Int) -> Bool { count >= 2 && slide == 0 }
+    var showsTabDoneHint: Bool { Self.showsTabDoneHint(count: entries(ui.tab).count, slide: ui.slide) }
 
     /// When the next snoozed entry of the current data wakes, if any.
     var nextWake: Date? {
@@ -201,7 +217,8 @@ final class PanelModel {
         options = makeOptions(clock())
         if entries(ui.tab).isEmpty, let first = TriageTab.allCases.first(where: { !entries($0).isEmpty }) { ui.tab = first }
         ui = KeyReducer.normalized(ui, navContext)
-        ui.snoozeStep = 0
+        ui.slide = 0
+        drag = nil
         shownTabs = [ui.tab]
     }
 
@@ -209,7 +226,8 @@ final class PanelModel {
     func panelDidClose() {
         guard isOpen else { return }
         isOpen = false
-        ui.snoozeStep = 0
+        ui.slide = 0
+        drag = nil
         let now = clock()
         for tab in shownTabs {
             for e in entries(tab) {
@@ -226,19 +244,87 @@ final class PanelModel {
     // MARK: - Input
 
     func handle(_ key: KeyAction) {
-        if key == .right && ui.snoozeStep == 0 { options = makeOptions(clock()) }
+        // Any key during a drag puts the card back to rest; Esc does only that (it does not also close the panel).
+        if let d = drag, !d.cancelled {
+            cancelDrag()
+            if key == .escape { return }
+        }
+        if key == .right && ui.slide == 0 { options = makeOptions(clock()) }
         let before = KeyReducer.normalized(ui, navContext)
         let (next, effect) = KeyReducer.reduce(ui, key, navContext)
         ui = next
         shownTabs.insert(ui.tab)
-        if ui.snoozeStep > 0 { toast = nil }
+        if ui.slide != 0 { toast = nil }
         if let effect { perform(effect, before: before) }
     }
 
     func select(_ key: String) {
         guard ui.selected != key else { return }
         ui.selected = key
-        ui.snoozeStep = 0
+        ui.slide = 0
+    }
+
+    /// A double click on an entry: select it and open it, the same path as Enter.
+    func doubleClick(_ key: String) {
+        if let d = drag, !d.cancelled { cancelDrag() }
+        let before = KeyReducer.normalized(ui, navContext)
+        let (next, effect) = KeyReducer.doubleClick(ui, on: key, navContext)
+        ui = next
+        if let effect { perform(effect, before: before) }
+    }
+
+    // MARK: - Drag along the slide axis (pointer or trackpad)
+
+    /// The card's horizontal offset as drawn: following the drag, else at the keyboard's slide position.
+    func cardOffset(_ key: String) -> CGFloat {
+        if let d = drag, d.key == key, !d.cancelled { return SlideAxis.visualOffset(forOffset: d.position, optionCount: options.count) }
+        return ui.selected == key ? SlideAxis.offset(forSlide: ui.slide) : 0
+    }
+
+    func slide(of key: String) -> Int { ui.selected == key ? ui.slide : 0 }
+    func isDragging(_ key: String) -> Bool { drag.map { $0.key == key && !$0.cancelled } ?? false }
+
+    /// A horizontal drag started on an entry: it becomes the selection; the card starts where it stands.
+    func dragBegan(_ key: String) {
+        guard entries(ui.tab).contains(where: { $0.key == key }) else { return }
+        select(key)
+        if ui.slide == 0 { options = makeOptions(clock()) }
+        drag = Drag(key: key, base: SlideAxis.offset(forSlide: ui.slide))
+    }
+
+    func dragChanged(_ key: String, translation: CGFloat) {
+        guard var d = drag, d.key == key, !d.cancelled, ui.selected == key else { return }
+        d.translation = translation
+        drag = d
+        let s = SlideAxis.slide(forOffset: d.position, optionCount: options.count)
+        if s != ui.slide { ui.slide = s }
+        if s != 0 { toast = nil }
+    }
+
+    /// Let go: confirm the snooze step or the done the card is at, or (under the first step) back to rest.
+    func dragEnded(_ key: String, translation: CGFloat) {
+        guard let d = drag, d.key == key else { return }
+        drag = nil
+        guard !d.cancelled, ui.selected == key else { return }
+        let s = SlideAxis.slide(forOffset: d.base + translation, optionCount: options.count)
+        let before = KeyReducer.normalized(ui, navContext)
+        let (next, effect) = KeyReducer.release(ui, at: s, navContext)
+        ui = next
+        if let effect { perform(effect, before: before) }
+    }
+
+    /// Esc or another key during a drag: back to rest, the rest of the gesture is ignored.
+    func cancelDrag() {
+        guard drag != nil else { return }
+        drag?.cancelled = true
+        ui.slide = 0
+    }
+
+    /// The gesture went away without an end (the view was torn down, the system took the pointer): back to rest.
+    func dragAbandoned(_ key: String) {
+        guard let d = drag, d.key == key else { return }
+        drag = nil
+        if !d.cancelled, ui.selected == key { ui.slide = 0 }
     }
 
     func selectTab(_ tab: TriageTab) {
@@ -258,9 +344,10 @@ final class PanelModel {
         handle(allTabs ? .doneAll : .doneTab)
     }
 
-    /// A click on a snooze label: confirm that option.
-    func pickSnooze(_ step: Int) {
-        ui.snoozeStep = step
+    /// A click on a label in the gap: a snooze option (n > 0) or "Done" (-1); confirms it.
+    func pickSlide(_ slide: Int) {
+        if let d = drag, !d.cancelled { cancelDrag() }
+        ui.slide = slide
         handle(.enter)
     }
 

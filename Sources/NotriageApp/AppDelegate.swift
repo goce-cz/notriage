@@ -6,6 +6,8 @@ import NotriageCore
 /// Key presses are offered to `onKey` first, so Tab, arrows and Esc never reach SwiftUI's focus handling.
 final class FloatingPanel: NSPanel {
     var onKey: ((NSEvent) -> Bool)?
+    /// Scroll wheel events are offered here first: a horizontal trackpad swipe over an entry drives its card.
+    var onScroll: ((NSEvent) -> Bool)?
 
     init() {
         super.init(contentRect: NSRect(x: 0, y: 0, width: Metrics.panelWidth, height: 300),
@@ -26,6 +28,7 @@ final class FloatingPanel: NSPanel {
 
     override func sendEvent(_ event: NSEvent) {
         if event.type == .keyDown, onKey?(event) == true { return }
+        if event.type == .scrollWheel, onScroll?(event) == true { return }
         super.sendEvent(event)
     }
 }
@@ -44,6 +47,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var clickMonitor: Any?
     private var lastClosed = Date.distantPast
     private var contentHeight: CGFloat = 300
+    private var swipe = SwipeTracker()
+    private var swipeKey: String?
 
     init(demo: Bool) {
         isDemo = demo
@@ -152,6 +157,74 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         panel.contentView = host
         panel.delegate = self
         panel.onKey = { [weak self] event in self?.handleKey(event) ?? false }
+        panel.onScroll = { [weak self] event in self?.handleScroll(event) ?? false }
+    }
+
+    // MARK: - Trackpad swipe
+
+    /// Two-finger horizontal swipes (phased scroll events with precise deltas) over an entry move its card like a drag;
+    /// anything else, and any swipe that starts over a sideways-scrolling code block or table, goes on to the scroll views.
+    private func handleScroll(_ event: NSEvent) -> Bool {
+        // Plain mouse wheels (no phases, no precise deltas) are never ours.
+        guard event.hasPreciseScrollingDeltas, !(event.phase.isEmpty && event.momentumPhase.isEmpty) else { return false }
+        let phase: SwipeTracker.Phase
+        switch event.phase {
+        case .began: phase = .began
+        case .changed: phase = .changed
+        case .ended: phase = .ended
+        case .cancelled: phase = .cancelled
+        default: phase = .other
+        }
+        var canStart = false
+        if phase == .began {
+            swipeKey = entryKey(at: event)
+            canStart = swipeKey != nil
+        }
+        // Card follows the fingers: with natural scrolling the deltas already point the way the fingers move.
+        let sign: CGFloat = event.isDirectionInvertedFromDevice ? 1 : -1
+        let out = swipe.feed(phase: phase, momentum: !event.momentumPhase.isEmpty, dx: event.scrollingDeltaX * sign,
+                             dy: event.scrollingDeltaY, canStart: canStart)
+        guard let key = swipeKey else { return out != .pass }
+        switch out {
+        case .pass: return false
+        case .consume: return true
+        case .begin(let x):
+            model.dragBegan(key)
+            model.dragChanged(key, translation: x)
+        case .move(let x):
+            // Esc (or another key) during the swipe cancelled the model's drag: swallow the rest of the gesture.
+            if model.drag?.key != key || model.drag?.cancelled == true { swipe.abandon(); return true }
+            model.dragChanged(key, translation: x)
+        case .end(let x):
+            model.dragEnded(key, translation: x)
+            swipeKey = nil
+        case .cancel:
+            model.dragAbandoned(key)
+            swipeKey = nil
+        }
+        return true
+    }
+
+    /// The entry under the pointer, if the swipe may start there: inside the list's scroll view, not inside a
+    /// scroll view that can scroll sideways (a wide code block or table), and over an entry of the active tab.
+    private func entryKey(at event: NSEvent) -> String? {
+        guard let content = panel.contentView else { return nil }
+        let inSuper = content.superview?.convert(event.locationInWindow, from: nil) ?? event.locationInWindow
+        var view = content.hitTest(inSuper)
+        var inList = false
+        while let v = view, v !== content {
+            if let scroll = v as? NSScrollView {
+                let docWidth = scroll.documentView?.frame.width ?? 0
+                if docWidth > scroll.contentView.bounds.width + 1 { return nil }
+                inList = true
+            }
+            view = v.superview
+        }
+        guard inList else { return nil }
+        let p = content.convert(event.locationInWindow, from: nil)
+        let point = CGPoint(x: p.x, y: content.isFlipped ? p.y : content.bounds.height - p.y)
+        let keys = Set(model.entries(model.ui.tab).map(\.key))
+        return model.entryFrames.first { keys.contains($0.key) && $0.value.contains(point) }?.key
     }
 
     private var maxPanelHeight: CGFloat {
@@ -189,6 +262,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func closePanel() {
         guard panel.isVisible else { return }
+        swipe = SwipeTracker()
+        swipeKey = nil
         panel.orderOut(nil)
         lastClosed = Date()
         if let clickMonitor { NSEvent.removeMonitor(clickMonitor) }

@@ -1,32 +1,93 @@
+import AppKit
 import SwiftUI
 import NotriageCore
 
-/// One entry with its snooze gutter: while snoozing, the row slides right and the option labels
-/// stand written vertically in the gap; the label next to the row is the pick.
+/// One entry on its slide axis (see `SlideAxis`). Snoozing, the card slides right and the option labels stand
+/// written vertically in the gap on its left, the one next to the card being the pick; done pending, the card slides
+/// left and "Done" stands in the gap on its right. A drag moves the card with the pointer through the same states.
 struct EntrySlot: View {
     let entry: Entry
     let timeline: EntryTimeline
     let format: TimeFormat
     let isSelected: Bool
-    let snoozeStep: Int
+    /// Slide position of this entry (0 unless selected).
+    let slide: Int
+    /// The card's offset as drawn (follows the pointer while dragging).
+    let offset: CGFloat
+    let isDragging: Bool
     let optionLabels: [String]
     var onToggleEarlier: () -> Void = {}
-    var onPickSnooze: (Int) -> Void = { _ in }
+    /// A click on a label in the gap: an option (n > 0) or Done (-1).
+    var onPickSlide: (Int) -> Void = { _ in }
+    var onTap: (_ clickCount: Int) -> Void = { _ in }
+    var drag = SlideDragHandlers()
 
-    private var step: Int { isSelected ? snoozeStep : 0 }
+    @State private var axis = SlideAxis.Axis.undecided
+    @GestureState private var gestureActive = false
 
     var body: some View {
         ZStack(alignment: .topLeading) {
-            if step > 0 {
-                SnoozeLabels(labels: optionLabels, step: step, onPick: onPickSnooze)
+            if slide > 0 {
+                SnoozeLabels(labels: optionLabels, step: slide, onPick: onPickSlide)
                     .padding(.leading, 10).padding(.top, 12)
+                    .transition(.opacity)
+            }
+            if slide < 0 {
+                DoneLabel(onPick: { onPickSlide(-1) })
+                    .padding(.trailing, 10).padding(.top, 12)
+                    .frame(maxWidth: .infinity, alignment: .topTrailing)
+                    .transition(.opacity)
             }
             EntryRow(entry: entry, timeline: timeline, format: format, isSelected: isSelected, onToggleEarlier: onToggleEarlier)
-                .offset(x: step > 0 ? CGFloat(step) * Metrics.snoozeLabelWidth + 6 : 0)
+                .offset(x: offset)
         }
-        .frame(minHeight: step > 0 ? Metrics.snoozeSlotMinHeight : 0, alignment: .top)
-        .animation(.easeOut(duration: 0.16), value: step)
+        .frame(minHeight: slide != 0 ? Metrics.snoozeSlotMinHeight : 0, alignment: .top)
+        // Keys and the snap on release animate; while the pointer drives the card it follows 1:1.
+        .animation(isDragging ? nil : .easeOut(duration: 0.16), value: offset)
+        .animation(isDragging ? nil : .easeOut(duration: 0.16), value: slide)
+        .contentShape(Rectangle())
+        // One plain tap gesture: a double click is read from the click count of the second click, so single
+        // clicks are never held back waiting to see whether a second one comes (as `count: 2` would).
+        .onTapGesture { onTap(currentClickCount()) }
+        // On macOS a mouse drag never scrolls a ScrollView (scrolling is wheel and trackpad events), so this does
+        // not compete with the list; vertical drags are ignored all the same, and children with their own gestures
+        // (links, "Show more", the earlier-events row, labels, sideways code blocks) keep theirs.
+        .gesture(
+            DragGesture(minimumDistance: SlideAxis.minimumDrag, coordinateSpace: .global)
+                .updating($gestureActive) { _, active, _ in active = true }
+                .onChanged { v in
+                    if axis == .undecided {
+                        axis = SlideAxis.axis(v.translation.width, v.translation.height)
+                        if axis == .horizontal { drag.began() }
+                    }
+                    if axis == .horizontal { drag.changed(v.translation.width) }
+                }
+                .onEnded { v in
+                    if axis == .horizontal { drag.ended(v.translation.width) }
+                    axis = .undecided
+                }
+        )
+        .onChange(of: gestureActive) { _, active in
+            guard !active else { return }
+            // Ended normally: onEnded has run (or runs in this same pass) and the model's drag is gone, so this is
+            // a no-op. Cancelled without an end: the card goes back to rest.
+            axis = .undecided
+            DispatchQueue.main.async { drag.abandoned() }
+        }
     }
+
+    private func currentClickCount() -> Int {
+        guard let e = NSApp.currentEvent, e.type == .leftMouseUp || e.type == .leftMouseDown else { return 1 }
+        return e.clickCount
+    }
+}
+
+/// What a drag on an entry reports to the model.
+struct SlideDragHandlers {
+    var began: () -> Void = {}
+    var changed: (CGFloat) -> Void = { _ in }
+    var ended: (CGFloat) -> Void = { _ in }
+    var abandoned: () -> Void = {}
 }
 
 struct SnoozeLabels: View {
@@ -39,18 +100,47 @@ struct SnoozeLabels: View {
         HStack(spacing: 0) {
             ForEach(Array(labels.prefix(step).enumerated()), id: \.offset) { i, label in
                 let isPick = i + 1 == step
-                Text(label)
-                    .font(.system(size: 12, weight: isPick ? .semibold : .regular))
-                    .foregroundStyle(isPick ? p.acc : p.t2)
-                    .fixedSize()
-                    .frame(width: 120, height: Metrics.snoozeLabelWidth, alignment: .leading)
-                    .rotationEffect(.degrees(90))
-                    .frame(width: Metrics.snoozeLabelWidth, height: 120, alignment: .center)
-                    .contentShape(Rectangle())
+                VerticalLabel(text: label, weight: isPick ? .semibold : .regular, color: isPick ? p.acc : p.t2)
                     .onTapGesture { onPick(i + 1) }
             }
         }
-        .frame(height: 120, alignment: .top)
+        .frame(height: VerticalLabel.length, alignment: .top)
+    }
+}
+
+/// The done side of the gap: "Done" with a check, in the ready (green) tone, written vertically like the options.
+struct DoneLabel: View {
+    var onPick: () -> Void = {}
+    @Environment(\.palette) private var p
+
+    var body: some View {
+        // The check stays upright above the turned word (turned, it would read as a chevron).
+        VStack(spacing: 2) {
+            Image(systemName: "checkmark").font(.system(size: 10, weight: .bold)).foregroundStyle(p.green)
+                .frame(width: Metrics.snoozeLabelWidth, height: 14)
+            VerticalLabel(text: "Done", weight: .semibold, color: p.green)
+        }
+        .frame(height: VerticalLabel.length, alignment: .top)
+        .contentShape(Rectangle())
+        .onTapGesture(perform: onPick)
+    }
+}
+
+/// A label turned 90 degrees, reading top to bottom, one step wide.
+struct VerticalLabel: View {
+    static let length: CGFloat = 120
+    let text: String
+    var weight: Font.Weight = .regular
+    var color: Color
+
+    var body: some View {
+        Text(text).font(.system(size: 12, weight: weight))
+            .foregroundStyle(color)
+            .fixedSize()
+        .frame(width: Self.length, height: Metrics.snoozeLabelWidth, alignment: .leading)
+        .rotationEffect(.degrees(90))
+        .frame(width: Metrics.snoozeLabelWidth, height: Self.length, alignment: .center)
+        .contentShape(Rectangle())
     }
 }
 

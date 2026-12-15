@@ -51,8 +51,13 @@ enum Effect: Equatable {
 struct UIState: Equatable {
     var tab: TriageTab = .direct
     var selected: String?
-    /// 0 = no snooze in progress; n = the n-th option is the pick.
-    var snoozeStep = 0
+    /// Where the selected entry's card stands on its one horizontal axis:
+    /// -1 = done pending (card nudged left, "Done" in the gap on its right), 0 = at rest,
+    /// n > 0 = snooze in progress with the n-th option as the pick (card nudged right, option labels on its left).
+    var slide = 0
+    /// The snooze pick, 0 when no snooze is in progress (also while done is pending).
+    var snoozeStep: Int { max(0, slide) }
+    var isDonePending: Bool { slide < 0 }
     /// Entries whose earlier events are shown.
     var expanded: Set<String> = []
 }
@@ -74,7 +79,7 @@ enum KeyReducer {
 
         switch key {
         case .up, .down:
-            s.snoozeStep = 0   // moving to another entry cancels a snooze
+            s.slide = 0   // moving to another entry cancels a snooze or a pending done
             guard let index else { s.selected = keys.first; return (s, nil) }
             let next = index + (key == .down ? 1 : -1)
             s.selected = keys[max(0, min(keys.count - 1, next))]
@@ -83,20 +88,23 @@ enum KeyReducer {
             let i = all.firstIndex(of: s.tab) ?? 0
             let d = key == .nextTab ? 1 : -1
             s.tab = all[(i + d + all.count) % all.count]
-            s.snoozeStep = 0
+            s.slide = 0
             s.selected = ctx.keys(s.tab).first
         case .right:
-            if s.selected != nil { s.snoozeStep = min(ctx.optionCount, s.snoozeStep + 1) }
+            // ... done <- rest -> option 1 -> option 2 ...: from done pending, Right goes back to rest.
+            if s.selected != nil { s.slide = s.slide < 0 ? 0 : min(ctx.optionCount, s.slide + 1) }
         case .left:
-            s.snoozeStep = max(0, s.snoozeStep - 1)
+            // From a snooze, one option back (the first option goes back to rest); from rest, done pending.
+            if s.slide > 0 { s.slide -= 1 } else if s.selected != nil { s.slide = -1 }
         case .escape:
-            if s.snoozeStep > 0 { s.snoozeStep = 0 } else { return (s, .close) }
+            if s.slide != 0 { s.slide = 0 } else { return (s, .close) }
         case .enter:
             guard let sel = s.selected, let index else { return (s, nil) }
-            if s.snoozeStep > 0 {
-                let option = s.snoozeStep - 1
+            if s.slide > 0 {
+                let option = s.slide - 1
                 return (removing(s, at: index, keys), .snooze(sel, option))
             }
+            if s.slide < 0 { return (removing(s, at: index, keys), .done(sel)) }
             return (s, .open(sel))
         case .delete:
             guard let sel = s.selected, let index else { return (s, nil) }
@@ -105,8 +113,8 @@ enum KeyReducer {
             guard let sel = s.selected, ctx.collapsible.contains(sel) else { return (s, nil) }
             if s.expanded.contains(sel) { s.expanded.remove(sel) } else { s.expanded.insert(sel) }
         case .doneTab, .doneAll:
-            // Like the other keys that act on entries, not while a snooze is being picked; nothing to mark, nothing happens.
-            guard s.snoozeStep == 0 else { return (s, nil) }
+            // Like the other keys that act on entries, not while a snooze or a done is pending; nothing to mark, nothing happens.
+            guard s.slide == 0 else { return (s, nil) }
             let all = key == .doneAll
             let batch = all ? allKeys(ctx) : keys
             guard !batch.isEmpty else { return (s, nil) }
@@ -115,7 +123,7 @@ enum KeyReducer {
             s.selected = left.first
             return (s, .doneBatch(batch, allTabs: all))
         case .undo:
-            s.snoozeStep = 0
+            s.slide = 0
             return (s, .undo)
         }
         return (s, nil)
@@ -124,7 +132,7 @@ enum KeyReducer {
     /// Selection moves to the next entry, or the previous one at the end of the list.
     private static func removing(_ state: UIState, at index: Int, _ keys: [String]) -> UIState {
         var s = state
-        s.snoozeStep = 0
+        s.slide = 0
         if index + 1 < keys.count { s.selected = keys[index + 1] } else if index > 0 { s.selected = keys[index - 1] } else { s.selected = nil }
         return s
     }
@@ -141,7 +149,25 @@ enum KeyReducer {
         let keys = ctx.keys(s.tab)
         if let sel = s.selected, keys.contains(sel) { return s }
         s.selected = keys.first
-        s.snoozeStep = 0
+        s.slide = 0
         return s
+    }
+
+    /// A pointer drag or trackpad swipe let go with the card at slide position `slide` (see `SlideAxis`):
+    /// a snooze step confirms that snooze, done pending marks done, rest does nothing. The same path as Enter.
+    static func release(_ state: UIState, at slide: Int, _ ctx: NavContext) -> (UIState, Effect?) {
+        var s = normalized(state, ctx)
+        s.slide = max(-1, min(ctx.optionCount, slide))
+        guard s.slide != 0 else { return (s, nil) }
+        return reduce(s, .enter, ctx)
+    }
+
+    /// A double click on an entry: select it and act as Enter at rest (open it).
+    static func doubleClick(_ state: UIState, on key: String, _ ctx: NavContext) -> (UIState, Effect?) {
+        var s = normalized(state, ctx)
+        guard ctx.keys(s.tab).contains(key) else { return (s, nil) }
+        s.selected = key
+        s.slide = 0
+        return reduce(s, .enter, ctx)
     }
 }
