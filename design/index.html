@@ -1,0 +1,525 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PR triage panel design</title>
+<meta name="claude:search" content="Design document for a native macOS menu bar panel that triages GitHub pull request work. It includes a clickable, keyboard-driven mock of the panel with example pull requests, snooze and done actions, plus the rules for what lands in each section, snooze behaviour, architecture, milestones and open questions. A notification inbox or PR inbox spec.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Sans+Condensed:wght@600&display=swap" rel="stylesheet">
+<style>
+/* Layout idea: one reading column (max 46rem); the mock panel breaks out slightly wider and sits near the top. */
+:root {
+  --bg: #f2f4f7;
+  --surface: #ffffff;
+  --ink: #1b2230;
+  --muted: #5d6778;
+  --line: #dde2e9;
+  --accent: #0f6e78;
+  --accent-soft: #dff0f1;
+  --ok: #1f7a45;
+  --warn: #8f5b00;
+  --crit: #b4302a;
+  --p-bg: #ffffff; --p-line: #e1e3e6; --p-t1: #1c1d1f; --p-t2: #5c6068; --p-sel: #f0f1f3; --p-chip: #e9eaec; --p-acc: #0b6e7a; --p-red: #c2362b; --p-green: #1b7a3e; --p-grey: #a9adb4; --p-bub: #f7f8f9; --p-bubline: #e1e3e6;
+  --font-display: "IBM Plex Sans Condensed", "Arial Narrow", system-ui, sans-serif;
+  --font-body: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #14171c; --surface: #1c2027; --ink: #e6e9ee; --muted: #9aa4b4; --line: #2d333d;
+    --accent: #5cc4cf; --accent-soft: #17353a; --ok: #5cc98a; --warn: #e0aa4a; --crit: #f0766e;
+    --p-bg: #1f2125; --p-line: #33363c; --p-t1: #ecedef; --p-t2: #a3a7af; --p-sel: #2b2e34; --p-chip: #33363c; --p-acc: #5cc4cf; --p-red: #ff7b72; --p-green: #56d08a; --p-grey: #6b6f77; --p-bub: #34383f; --p-bubline: #454a52;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #14171c; --surface: #1c2027; --ink: #e6e9ee; --muted: #9aa4b4; --line: #2d333d;
+  --accent: #5cc4cf; --accent-soft: #17353a; --ok: #5cc98a; --warn: #e0aa4a; --crit: #f0766e;
+    --p-bg: #1f2125; --p-line: #33363c; --p-t1: #ecedef; --p-t2: #a3a7af; --p-sel: #2b2e34; --p-chip: #33363c; --p-acc: #5cc4cf; --p-red: #ff7b72; --p-green: #56d08a; --p-grey: #6b6f77; --p-bub: #34383f; --p-bubline: #454a52;
+}
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0; background: var(--bg); color: var(--ink);
+  font: 400 16px/1.55 var(--font-body);
+}
+main { max-width: 50rem; margin: 0 auto; padding: 2.5rem 1.25rem 4rem; display: flex; flex-direction: column; gap: 2.5rem; }
+section { display: flex; flex-direction: column; gap: 0.9rem; }
+.prose { max-width: 46rem; }
+h1 { font: 600 2.1rem/1.15 var(--font-display); margin: 0; text-wrap: balance; }
+h2 { font: 600 1.35rem/1.2 var(--font-display); margin: 0; text-wrap: balance; }
+h3 { font: 600 1rem/1.3 var(--font-body); margin: 0.4rem 0 0; }
+p, ul, ol { margin: 0; }
+ul, ol { padding-left: 1.2rem; display: flex; flex-direction: column; gap: 0.35rem; }
+.lede { color: var(--muted); font-size: 1.05rem; }
+code, kbd, .mono { font-family: var(--font-mono); font-size: 0.86em; }
+code { background: var(--accent-soft); padding: 0.08em 0.35em; border-radius: 4px; overflow-wrap: anywhere; }
+kbd {
+  display: inline-block; min-width: 1.5em; text-align: center; padding: 0 0.35em;
+  border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 5px; background: var(--surface); color: var(--ink);
+}
+.decisions { list-style: none; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr)); gap: 0.75rem; }
+.decisions li { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 0.75rem 0.9rem; }
+.decisions b { display: block; font-weight: 600; }
+.decisions span { color: var(--muted); font-size: 0.93rem; }
+
+/* ---------- mock panel ---------- */
+.mock-note { color: var(--muted); font-size: 0.9rem; line-height: 1.9; }
+.mock-note .tag { margin-right: 0.6rem; }
+.tag { font: 500 0.72rem/1 var(--font-mono); text-transform: uppercase; letter-spacing: 0.06em; padding: 0.3em 0.5em; border: 1px solid var(--line); border-radius: 4px; color: var(--muted); }
+.panel-wrap { position: relative; max-width: 40rem; }
+.panel {
+  position: relative; background: var(--p-bg); color: var(--p-t1); border: 1px solid var(--p-line); border-radius: 14px;
+  box-shadow: 0 24px 60px -24px rgba(0, 0, 0, 0.5); overflow: hidden; outline: none;
+  font: 400 14px/1.4 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+}
+.panel:focus-visible { border-color: var(--p-acc); }
+.panel code { background: none; padding: 0; font-size: 12px; }
+.panel button { font-family: inherit; }
+.kc { display: inline-block; min-width: 18px; box-sizing: border-box; padding: 1px 5px; border-radius: 5px; background: var(--p-chip); color: var(--p-t1); font-size: 11px; font-weight: 500; line-height: 16px; text-align: center; }
+.aib { font-size: 10px; font-weight: 600; letter-spacing: 0.04em; color: var(--p-t2); border: 1px solid var(--p-line); border-radius: 4px; padding: 0 4px; }
+.sum { display: flex; flex-direction: column; gap: 2px; padding: 10px; border-bottom: 1px solid var(--p-line); }
+.sumrow { display: flex; gap: 10px; align-items: center; padding: 4px 8px; border-radius: 7px; font-size: 13px; color: var(--p-t2); cursor: pointer; }
+.sumrow b { color: var(--p-t1); font-weight: 600; }
+.sumrow.sel { background: var(--p-sel); }
+.sumrow .aib { margin-left: auto; }
+.tabs { display: flex; flex-wrap: wrap; gap: 2px; padding: 8px 10px; border-bottom: 1px solid var(--p-line); }
+.tabbtn { display: flex; gap: 6px; align-items: center; border: 0; border-radius: 7px; padding: 6px 10px; font-size: 13px; color: var(--p-t2); background: transparent; cursor: pointer; }
+.tabbtn .n { font-size: 11px; font-weight: 500; padding: 1px 6px; border-radius: 999px; background: var(--p-chip); }
+.tabbtn.on { color: var(--p-t1); font-weight: 600; background: var(--p-sel); }
+.tabbtn:focus-visible, .bar button:focus-visible, .toast button:focus-visible { outline: 2px solid var(--p-acc); outline-offset: 1px; }
+.list { display: flex; flex-direction: column; gap: 2px; padding: 8px 0; }
+.slot { position: relative; }
+.slot.slid { min-height: 6.6rem; }
+.snz { position: absolute; left: 10px; top: 12px; display: flex; pointer-events: none; }
+.snz button { writing-mode: vertical-rl; width: 24px; line-height: 24px; border: 0; background: none; padding: 0; font-size: 12px; color: var(--p-t2); white-space: nowrap; text-align: left; cursor: pointer; opacity: 0; }
+.snz button.shown { opacity: 1; pointer-events: auto; }
+.snz button.on { color: var(--p-acc); font-weight: 600; }
+.row { display: grid; grid-template-columns: 8px minmax(0, 1fr) auto; column-gap: 10px; margin: 0 6px; padding: 9px 10px; border-radius: 9px; cursor: pointer; }
+.row.sel { background: var(--p-sel); }
+.dot { width: 8px; height: 8px; border-radius: 50%; margin-top: 6px; background: var(--p-grey); }
+.dot.acc { background: var(--p-acc); } .dot.crit { background: var(--p-red); } .dot.ok { background: var(--p-green); }
+.title { font-weight: 500; overflow-wrap: anywhere; }
+.age { font-size: 12px; color: var(--p-t2); padding-top: 2px; font-variant-numeric: tabular-nums; }
+.why { grid-column: 2 / 4; font-size: 13px; color: var(--p-t2); overflow-wrap: anywhere; }
+.tl { grid-column: 2 / 4; display: grid; grid-template-columns: 22px minmax(0, 1fr) auto; column-gap: 10px; margin-top: 10px; cursor: default; }
+.since { grid-column: 1 / 4; display: flex; align-items: center; gap: 8px; margin-bottom: 8px; font-size: 11px; font-weight: 500; letter-spacing: 0.04em; text-transform: uppercase; color: var(--p-t2); }
+.since::after { content: ""; flex: 1; height: 1px; background: var(--p-line); }
+.node { display: flex; flex-direction: column; align-items: center; }
+.node::after { content: ""; flex: 1; width: 1px; background: var(--p-line); }
+.node.end::after { display: none; }
+.ic, .av { flex: none; width: 22px; height: 22px; border-radius: 50%; display: flex; align-items: center; justify-content: center; }
+.ic { background: var(--p-chip); color: var(--p-t2); }
+.ic.acc { color: var(--p-acc); } .ic.red { color: var(--p-red); } .ic.green { color: var(--p-green); }
+.av { background: var(--p-t2); color: #fff; cursor: default; font-size: 11px; font-weight: 600; text-transform: uppercase; }
+.evt { font-size: 13px; color: var(--p-t2); padding: 2px 0 12px; overflow-wrap: anywhere; }
+.evt b { color: var(--p-t1); font-weight: 500; }
+.evt.wide, .aisum { grid-column: 2 / 4; }
+.morebtn { border: 0; background: none; text-align: left; cursor: pointer; }
+.morebtn:hover { color: var(--p-t1); }
+.morebtn:focus-visible { outline: 2px solid var(--p-acc); outline-offset: 1px; }
+.when { font-size: 12px; color: var(--p-t2); font-variant-numeric: tabular-nums; text-align: right; padding-top: 3px; white-space: nowrap; }
+.cmt { font-size: 13px; color: var(--p-t2); padding: 2px 0 5px; }
+.cmt b { color: var(--p-t1); font-weight: 500; }
+.bubwrap, .aisum { padding-bottom: 12px; }
+.tl .end { padding-bottom: 0; }
+.bub { background: var(--p-bub); border: 1px solid var(--p-bubline); border-radius: 10px; padding: 7px 10px; }
+.bub p, .aisum p { margin: 0; font-size: 13px; overflow-wrap: anywhere; }
+.aisum p { margin-top: 2px; }
+.cap { font-size: 11px; font-weight: 500; letter-spacing: 0.04em; text-transform: uppercase; color: var(--p-t2); padding-top: 3px; }
+.lowsep { height: 1px; background: var(--p-line); margin: 6px 16px; }
+.lowhead, .lowrow { display: grid; grid-template-columns: 8px minmax(0, 1fr) auto; column-gap: 10px; margin: 0 6px; padding: 6px 10px; border-radius: 9px; font-size: 13px; color: var(--p-t2); cursor: pointer; }
+.lowhead.sel, .lowrow.sel { background: var(--p-sel); }
+.lowrow .t { color: var(--p-t1); }
+.lowrow .ref { font-size: 12px; white-space: nowrap; }
+.lowhead .aib { align-self: center; }
+.dot.hollow { background: none; box-shadow: inset 0 0 0 1.5px var(--p-grey); }
+.empty { padding: 2.5rem 1rem; text-align: center; color: var(--p-t2); font-size: 13px; }
+.bar { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px; padding: 8px 10px; border-top: 1px solid var(--p-line); }
+.bar div { display: flex; flex-wrap: wrap; gap: 4px; }
+.bar button { display: flex; gap: 6px; align-items: center; border: 0; background: transparent; padding: 4px 6px; border-radius: 6px; font-size: 12px; color: var(--p-t2); cursor: pointer; }
+.bar button:hover { background: var(--p-sel); }
+.toast { position: absolute; left: 50%; bottom: 54px; transform: translateX(-50%); display: flex; gap: 10px; align-items: center; background: var(--p-t1); color: var(--p-bg); font: 400 12px/1.3 -apple-system, BlinkMacSystemFont, system-ui, sans-serif; padding: 6px 12px; border-radius: 999px; white-space: nowrap; opacity: 0; pointer-events: none; }
+.toast.show { opacity: 1; pointer-events: auto; }
+.toast button { border: 0; background: none; color: inherit; font: inherit; font-weight: 600; text-decoration: underline; cursor: pointer; padding: 0; }
+
+/* ---------- tables & flow ---------- */
+.scroll { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; min-width: 34rem; font-size: 0.92rem; }
+th, td { text-align: left; vertical-align: top; padding: 0.55rem 0.7rem; border-bottom: 1px solid var(--line); }
+th { font-weight: 600; color: var(--muted); font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.04em; }
+.flow { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: stretch; }
+.flow div { flex: 1 1 8.5rem; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 0.6rem 0.75rem; font-size: 0.88rem; }
+.flow b { display: block; }
+.flow span { color: var(--muted); }
+.ms { list-style: none; padding: 0; counter-reset: ms -1; }
+.ms li { counter-increment: ms; display: grid; grid-template-columns: 2.6rem 1fr; gap: 0.25rem 0.5rem; }
+.ms li::before { content: "M" counter(ms); font: 500 0.85rem/1.8 var(--font-mono); color: var(--accent); }
+@media (prefers-reduced-motion: no-preference) { .row { transition: transform 0.16s ease; } .snz button { transition: opacity 0.16s; } .toast { transition: opacity 0.2s; } }
+</style>
+</head>
+<body>
+<main>
+
+<section class="prose">
+  <h1>PR triage panel</h1>
+  <p class="lede">A native macOS menu bar panel that shows only the GitHub work where it is your turn, lets you snooze or dismiss each item with one key, and keeps the recent conversation in view. Linear comes after GitHub works.</p>
+  <ul class="decisions">
+    <li><b>Driven by PR state</b><span>The list is computed from the PRs themselves. GitHub notifications only mark what is new.</span></li>
+    <li><b>Snooze lives in the app</b><span>GitHub has no snooze and no way to mark a thread unread, so the app keeps the wake-up time itself.</span></li>
+    <li><b>Snoozed items wake early</b><span>On a direct mention, a re-request of your review, or CI turning red on your own PR. Agreed.</span></li>
+    <li><b>Native Swift</b><span>SwiftUI panel opened by a global hotkey. Agreed.</span></li>
+  </ul>
+</section>
+
+<section>
+  <h2>The panel</h2>
+  <p class="mock-note"><span class="tag">Example data</span> Click the panel. <kbd>↑</kbd> <kbd>↓</kbd> move, <kbd>→</kbd> starts a snooze, <kbd>Enter</kbd> opens, <kbd>⌫</kbd> marks done, <kbd>Tab</kbd> switches tab, <kbd>⌘Z</kbd> undoes. <kbd>↑</kbd> from the first entry moves into the summary lines, where <kbd>Enter</kbd> jumps to the entry. The bar at the bottom shows the same keys.</p>
+  <div class="panel-wrap"><div class="panel" id="panel" tabindex="0" aria-label="Mock of the triage panel"></div><div class="toast" id="toast" role="status" aria-live="polite"></div></div>
+  <div class="prose">
+    <ul>
+      <li><b>Start here.</b> Up to three lines above the tabs name the most useful next actions, written by a model. The arrow keys move through these lines and the active tab's entries as one list; <kbd>Enter</kbd> on a line, or <kbd>1</kbd>–<kbd>3</kbd> from anywhere, jumps to its entry. Snoozed and done entries drop out. The block disappears when it has nothing to add.</li>
+      <li><b>Long threads get one sentence.</b> When an entry has many new events, a model-written sentence replaces the pile, followed by the latest comment aimed at you. Short threads keep their quoted comments. <kbd>Space</kbd>, or a click on the "earlier events" line, shows the hidden events in place, and <kbd>Space</kbd> again hides them.</li>
+      <li><b>Set aside as unimportant.</b> A model moves updates that need nothing from you (a bot comment, a thank-you after your review, CI passing again on a PR you approved) out of the tabs and into one muted row at the bottom, with a count. <kbd>↓</kbd> past the last entry reaches it, <kbd>Enter</kbd> or <kbd>Space</kbd> expands it into one-line rows, and the arrows move through them. <kbd>Enter</kbd> opens one and <kbd>⌫</kbd> dismisses it. These rows cannot be snoozed.</li>
+      <li><b>Tabs with counts.</b> Each kind of work is a tab, and the count shows what is waiting without opening it.</li>
+      <li><b>Every entry is expanded into a timeline.</b> A rail joins the events since you last looked. Small events (a push, a review request, a CI result) are one line with an icon. Every row starts with the name on the left, in the same style: "tnovak pushed 1 commit", "dkovar commented". A comment's text sits in a bubble under its line, with the author's avatar on the rail, and times line up in a column on the right. Several notifications about one PR collapse into that one entry.</li>
+      <li><b>One colour per row.</b> The dot is red when something is broken or blocked, green when it is ready to merge, and teal when a review is wanted. The rest of the row is plain text that says why it is here.</li>
+      
+    </ul>
+  </div>
+</section>
+
+<section>
+  <h2>What lands where</h2>
+  <div class="scroll">
+  <table>
+    <thead><tr><th>Section</th><th>Rule</th><th>How it is read from GitHub</th></tr></thead>
+    <tbody>
+      <tr><td><b>Review: asked of you</b></td><td>You are a requested reviewer by name, and the PR is not a draft.</td><td><code>is:open is:pr draft:false user-review-requested:@me</code></td></tr>
+      <tr><td><b>Review: team, not picked up</b></td><td>One of your teams is requested, you are not requested by name, and no teammate has submitted a review since the request. Any submitted review counts, including one that only comments.</td><td><code>review-requested:@me -user-review-requested:@me</code>, then the PR's review requests and latest reviews compared with team membership</td></tr>
+      <tr><td><b>Your PRs: your move</b></td><td>You are the author and one of these holds: changes requested, CI failing, an unanswered review thread, or approved and mergeable.</td><td><code>is:open is:pr author:@me</code>, then review decision, check status and review threads</td></tr>
+      <tr><td><b>Assigned</b></td><td>An open issue or PR assigned to you that you did not write.</td><td><code>is:open assignee:@me -author:@me</code></td></tr>
+      <tr><td><b>Mentions</b></td><td>An unread direct or team mention on anything not already listed above, including a direct mention in someone else's draft.</td><td>Notifications with reason <code>mention</code> or <code>team_mention</code></td></tr>
+    </tbody>
+  </table>
+  </div>
+  <div class="prose">
+    <h3>Never shown</h3>
+    <ul>
+      <li>Drafts by other people, including drafts that request your review. The one exception is a direct mention inside such a draft, which shows under Mentions.</li>
+      <li>Team requests that a teammate has already reviewed. GitHub usually drops the team request itself at that point; the app checks the reviews as well so it does not depend on that.</li>
+      <li>Your own PRs that are waiting on someone else.</li>
+      <li>Threads you are merely subscribed to.</li>
+    </ul>
+  </div>
+</section>
+
+<section class="prose">
+  <h2>Snooze and done</h2>
+  <div class="scroll">
+  <table>
+    <thead><tr><th>Day</th><th>Hour</th><th>Shows as</th></tr></thead>
+    <tbody>
+      <tr><td>+0</td><td>16:00</td><td>Today 16:00</td></tr>
+      <tr><td>+1</td><td>9:00</td><td>Tomorrow 9:00</td></tr>
+      <tr><td>+2</td><td>9:00</td><td>The weekday and hour, such as Thu 9:00</td></tr>
+      <tr><td>+3</td><td>9:00</td><td>The weekday and hour, such as Fri 9:00</td></tr>
+      <tr><td>+4</td><td>9:00</td><td>The weekday and hour, such as Mon 9:00</td></tr>
+    </tbody>
+  </table>
+  </div>
+  <ul>
+    <li><b>Presets are configurable.</b> Each one is a day offset from today (+0 or more) and a fixed hour. Offsets count working days only, so +1 on a Friday means Monday. The table shows the defaults. A preset whose time has already passed is left out when you press <kbd>→</kbd>, so after 16:00 the list starts at Tomorrow.</li>
+    <li><b>Snooze</b> hides the row until the wake time. A direct mention or a re-request of your review wakes it early. On your own PRs, CI turning red wakes it too. An approval or CI turning green does not, because auto-merge takes care of those. Other activity is collected and shown in the timeline when it wakes.</li>
+    <li><b>Done</b> hides the row until something new happens on it. If the PR still needs you and nothing changes, it stays hidden, which makes Done a snooze with no end time.</li>
+    <li><b>On GitHub</b>, both actions can mark the notification thread as read so the badges on the web and phone calm down. Nothing is ever written back to GitHub when an item wakes, because GitHub offers no way to mark a thread unread.</li>
+    <li><b>Sliding to snooze:</b> <kbd>→</kbd> nudges the entry slightly to the right and the narrow gap shows "Today 16:00" written vertically. Each further press nudges it a little more and adds the next preset beside the last; the one next to the entry is the pick. <kbd>←</kbd> steps back. <kbd>Enter</kbd> confirms. <kbd>Esc</kbd>, or moving to another entry, cancels.</li>
+    <li><b>Other keys:</b> <kbd>Enter</kbd> opens the entry on GitHub, <kbd>Space</kbd> expands or collapses its earlier events, <kbd>⌫</kbd> or <kbd>Delete</kbd> marks it done, <kbd>Tab</kbd> and <kbd>Shift</kbd>+<kbd>Tab</kbd> switch tabs, <kbd>⌘Z</kbd> restores the last hidden entry.</li>
+    <li><b>Confirmation:</b> a small pill appears over the bottom of the panel for four seconds with an Undo link, then fades.</li>
+  </ul>
+</section>
+
+<section>
+  <h2>How it is built</h2>
+  <div class="flow">
+    <div><b>Sources</b><span>GitHub search and GraphQL, plus the notifications feed. Linear later.</span></div>
+    <div><b>Sync</b><span>Polls every 2 minutes, or less often if GitHub asks for it, and stores PRs, reviews and timeline events.</span></div>
+    <div><b>Store</b><span>Local SQLite. Also holds snoozes, done marks and "last looked" times.</span></div>
+    <div><b>Rules</b><span>Pure functions that turn stored state into sections. Unit-tested.</span></div>
+    <div><b>Panel</b><span>SwiftUI in a floating panel, opened by a global hotkey or the menu bar count.</span></div>
+  </div>
+  <div class="prose">
+    <ul>
+      <li><b>Sign-in:</b> the first version reads the token from the <code>gh</code> CLI, which already has the scopes needed. A Keychain-stored token replaces it later.</li>
+      <li><b>Sources are pluggable:</b> each source produces items and events in one shared shape, so Linear adds a source without touching the rules or the panel.</li>
+      <li><b>Rules are separate from the UI:</b> they can be built and tested with the Swift command line tools alone, before Xcode is installed.</li>
+      <li><b>Summaries:</b> generated during sync, only for entries that changed, and cached, so opening the panel never waits on a model. All changed entries go out in one batch per sync. Every summary is marked "AI" and sits next to its source.</li>
+      <li><b>Which model writes them:</b> the app holds no API key. It runs a command line tool you are already signed in to, Claude Code (<code>claude -p</code>) or Codex (<code>codex exec</code>), and reads the result back as JSON. PR titles and comments therefore go wherever that tool sends them.</li>
+      <li><b>Summary settings:</b> a provider choice (Claude CLI, Codex CLI or off) and a model. The model defaults to whatever the tool itself uses. Beyond that the setting offers a short built-in list of known names and a free-text field for any other model, so it does not depend on the tool being able to list its models. With summaries off, the start-here lines, the per-entry sentence and the set-aside row disappear and everything else works.</li>
+      <li><b>Banners:</b> optional, behind a setting that is off by default. When on, a macOS notification appears only for a new direct review request or a direct mention. Everything else waits in the panel.</li>
+    </ul>
+  </div>
+</section>
+
+<section class="prose">
+  <h2>Milestones</h2>
+  <ol class="ms">
+    <li><span><b>Command line spike.</b> Print the five sections from your real GitHub data. This proves the rules, especially the team one, before any UI exists.</span></li>
+    <li><span><b>Read-only panel.</b> Menu bar count, hotkey, sections and rows.</span></li>
+    <li><span><b>Triage.</b> Keyboard navigation, snooze, done, undo and early wake.</span></li>
+    <li><span><b>Timeline.</b> "Since you last looked" events and quoted comments.</span></li>
+    <li><span><b>AI features.</b> The provider and model settings, the start-here lines, the one-sentence summary for long threads and the set-aside row. Everything before this milestone works without a model.</span></li>
+    <li><span><b>Linear.</b> Second source, with snooze synced to Linear's own inbox if its API allows.</span></li>
+  </ol>
+</section>
+
+<section class="prose">
+  <h2>Open questions</h2>
+  <ol>
+    <li>Can the Claude and Codex command line tools report which models they offer? To check in the spike. The settings design above works either way.</li>
+  </ol>
+</section>
+
+</main>
+<script>
+(function () {
+  var SECTIONS = [
+    { id: "direct", name: "Asked of you" }, { id: "team", name: "Team" }, { id: "mine", name: "Your PRs" },
+    { id: "assigned", name: "Assigned" }, { id: "mention", name: "Mentions" }
+  ];
+  var SNOOZE = [
+    { label: "Today 16:00", until: "today 16:00" }, { label: "Tomorrow 9:00", until: "tomorrow 9:00" }, { label: "Thu 9:00", until: "Thu 9:00" },
+    { label: "Fri 9:00", until: "Fri 9:00" }, { label: "Mon 9:00", until: "Mon 9:00" }
+  ];
+  var ICONS = {
+    push: '<circle cx="12" cy="12" r="3.5"></circle><path d="M3 12h5.5M15.5 12H21"></path>',
+    eye: '<path d="M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6z"></path><circle cx="12" cy="12" r="2.5"></circle>',
+    fail: '<path d="M7 7l10 10M17 7L7 17"></path>',
+    ok: '<path d="M5 12.5l4.5 4.5L19 7.5"></path>',
+    more: '<path d="M6 12h.01M12 12h.01M18 12h.01"></path>',
+    ai: '<path d="M12 4l1.8 5.2L19 11l-5.2 1.8L12 18l-1.8-5.2L5 11l5.2-1.8z"></path>'
+  };
+  var TONE = { eye: "acc", fail: "red", ok: "green", ai: "acc" };
+  /* events: ["since", label] | ["e", icon, html, time] | ["c", who, time, html] | ["ai", html] | ["more", text] */
+  var ITEMS = [
+    { id: "a", sec: "direct", tone: "acc", ref: "acme/web #1482", title: "Migrate checkout form to server actions", why: "mkral re-requested your review", age: "3h",
+      tl: [["since", "New since Mon 16:40"], ["e", "push", "<b>mkral</b> pushed 2 commits", "10:05"],
+        ["c", "mkral", "10:12", "Addressed both points. The retry logic moved into <code>useSubmit</code>, and the form no longer resets on a 409."],
+        ["e", "eye", "<b>mkral</b> re-requested your review", "10:13"]] },
+    { id: "b", sec: "direct", tone: "acc", ref: "acme/api #902", title: "Rate-limit the token refresh endpoint", why: "tnovak asked for your review", age: "1d",
+      tl: [["ai", "Agreed on per-token limits with a default of 10 a minute. One question is waiting for you: should the TTL come from config?"],
+        ["more", "12 earlier events · Mon 11:02 to today 11:50", [
+          ["e", "eye", "<b>tnovak</b> asked for your review", "Mon 11:02"],
+          ["c", "dkovar", "Mon 11:20", "Should the limit be per user or per refresh token? Per token lets one user with many devices through."],
+          ["c", "tnovak", "Mon 11:41", "Per token. A user with five devices should not be throttled by one of them."],
+          ["e", "push", "<b>tnovak</b> pushed 1 commit", "Mon 12:10"],
+          ["e", "ok", "CI passed", "Mon 12:18"],
+          ["c", "dkovar", "Mon 14:30", "What default do we ship? 10 a minute looks tight for mobile on a bad network."],
+          ["c", "lhorak", "Mon 15:05", "Mobile retries at most 3 times a minute, so 10 is fine."],
+          ["c", "dkovar", "Mon 15:12", "OK, 10 a minute then."],
+          ["e", "push", "<b>tnovak</b> pushed 2 commits", "Mon 16:40"],
+          ["e", "fail", "CI failed <code>rate-limit.spec.ts</code>", "Mon 16:52"],
+          ["e", "push", "<b>tnovak</b> pushed 1 commit", "11:35"],
+          ["e", "ok", "CI passed", "11:50"]
+        ]],
+        ["c", "tnovak", "11:58", "@you should the TTL come from config, or is a constant fine for now?"]] },
+    { id: "c", sec: "team", tone: "acc", ref: "acme/infra #317", title: "Bump Postgres to 17.2 in staging", why: "jsoukup asked @acme/platform", age: "5h",
+      tl: [["e", "eye", "<b>jsoukup</b> asked @acme/platform for review", "09:10"]] },
+    { id: "d", sec: "team", tone: "acc", ref: "acme/web #1490", title: "Fix flaky date-picker test", why: "pvesela asked @acme/frontend", age: "40m",
+      tl: [["e", "eye", "<b>pvesela</b> asked @acme/frontend for review", "13:30"]] },
+    { id: "e", sec: "mine", tone: "crit", ref: "acme/api #897", title: "Idempotency keys for payment webhooks", why: "lhorak requested changes, 2 open threads", age: "2h",
+      tl: [["since", "New since 09:00"],
+        ["c", "lhorak", "12:05", "The key should include the provider event id, otherwise two different events inside one second collide."],
+        ["c", "lhorak", "12:07", "Can this TTL come from config? 24h is too short for the bank transfers."]] },
+    { id: "f", sec: "mine", tone: "crit", ref: "acme/web #1475", title: "Dark-mode tokens for charts", why: "CI is failing", age: "55m",
+      tl: [["since", "New since 11:30"], ["e", "fail", "CI failed <code>e2e/checkout.spec.ts</code>", "13:15"]] },
+    { id: "g", sec: "mine", tone: "ok", ref: "acme/api #889", title: "Drop the legacy v1 sessions table", why: "Approved by 2, ready to merge", age: "4h",
+      tl: [["since", "New since Mon 17:20"], ["e", "ok", "<b>tnovak</b> approved", "Mon 18:02"],
+        ["c", "dkovar", "10:20", "Approved. Checked the dashboards, nothing has read v1 since October."]] },
+    { id: "h", sec: "assigned", tone: "", ref: "acme/api #861", title: "Webhook retries double-charge on timeout", why: "ebartos commented on your issue", age: "2d",
+      tl: [["since", "New since Fri 15:00"], ["c", "ebartos", "Mon 09:45", "Two more customers hit this over the weekend. Is it covered by #897?"]] },
+    { id: "i", sec: "mention", tone: "", ref: "acme/docs #212", title: "Document the data retention defaults", why: "rsvoboda mentioned you", age: "6h",
+      tl: [["c", "rsvoboda", "08:20", "@you can you confirm the default is 90 days and not 30?"]] }
+  ];
+  var SUMMARY = [
+    { id: "a", act: "Re-review #1482.", text: "mkral addressed both of your points." },
+    { id: "g", act: "Merge #889.", text: "Approved by 2, CI passing." },
+    { id: "e", act: "Answer lhorak on #897.", text: "He wants the provider event id in the key." }
+  ];
+  var LOW = [
+    { id: "l1", ref: "acme/web #1444", title: "Bump eslint from 9.14 to 9.15", why: "Bot rebased it, nothing asked of you" },
+    { id: "l2", ref: "acme/api #870", title: "Refactor billing retries", why: "CI passed again on a PR you approved" },
+    { id: "l3", ref: "acme/infra #298", title: "Terraform plan drift report", why: "Bot comment on a thread you follow" },
+    { id: "l4", ref: "acme/web #1431", title: "Storybook upgrade", why: "A thank-you after your review" },
+    { id: "l5", ref: "acme/docs #205", title: "Fix typos in onboarding", why: "Merged, you were only named in the description" }
+  ];
+  var panel = document.getElementById("panel"), toast = document.getElementById("toast");
+  var hidden = {}, undo = [], selId = "a", tab = "direct", step = 0, toastTimer, expanded = {}, lowOpen = false;
+
+  function visible() { return ITEMS.filter(function (it) { return !hidden[it.id]; }); }
+  function inTab() { return visible().filter(function (it) { return it.sec === tab; }); }
+  function isSum() { return selId.slice(0, 2) === "s:"; }
+  function sums() { return SUMMARY.filter(function (x) { return !hidden[x.id]; }); }
+  function lows() { return LOW.filter(function (x) { return !hidden[x.id]; }); }
+  function isLow(id) { return LOW.some(function (x) { return x.id === id; }); }
+  function navList() {
+    var l = lows(), tail = l.length ? ["low"].concat(lowOpen ? l.map(function (x) { return x.id; }) : []) : [];
+    return sums().map(function (x) { return "s:" + x.id; }).concat(inTab().map(function (it) { return it.id; }), tail);
+  }
+  function jump(id) { tab = ITEMS.filter(function (x) { return x.id === id; })[0].sec; selId = id; render(); }
+  function kc(k) { return '<span class="kc">' + k + "</span>"; }
+  function icon(name) {
+    return '<span class="ic ' + (TONE[name] || "") + '"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="' +
+      (name === "more" ? 3 : 2) + '" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + ICONS[name] + "</svg></span>";
+  }
+  var AV = ["#4a6bc0", "#9a548a", "#a8642f", "#3d826c", "#7560b5", "#9e4f58"];
+  function avColor(name) { var n = 0; for (var i = 0; i < name.length; i++) n = (n * 31 + name.charCodeAt(i)) % 997; return AV[n % AV.length]; }
+  function timeline(it) {
+    var h = "", evs = [];
+    it.tl.forEach(function (e) { if (e[0] === "more" && expanded[it.id]) evs = evs.concat(e[2]); else evs.push(e); });
+    evs.forEach(function (e, i) {
+      var end = i === evs.length - 1 ? " end" : "";
+      if (e[0] === "since") h += '<div class="since">' + e[1] + "</div>";
+      else if (e[0] === "e") h += '<div class="node' + end + '">' + icon(e[1]) + '</div><div class="evt' + end + '">' + e[2] + '</div><span class="when">' + e[3] + "</span>";
+      else if (e[0] === "more") h += '<div class="node' + end + '">' + icon("more") + '</div><button type="button" class="evt wide morebtn' + end + '" data-act="expand">' + e[1] + "</button>";
+      else if (e[0] === "ai") h += '<div class="node' + end + '">' + icon("ai") + '</div><div class="aisum' + end + '"><div class="cap">AI summary</div><p>' + e[1] + "</p></div>";
+      else h += '<div class="node' + end + '"><span class="av" role="img" title="' + e[1] + '" aria-label="' + e[1] + '" style="background:' + avColor(e[1]) + '">' + e[1].charAt(0) + '</span></div><div class="bubwrap' + end + '"><div class="cmt"><b>' + e[1] + '</b> commented</div><div class="bub"><p>' + e[3] + '</p></div></div><span class="when">' + e[2] + "</span>";
+    });
+    return '<div class="tl">' + h + "</div>";
+  }
+  function hasMore() { var it = ITEMS.filter(function (x) { return x.id === selId; })[0]; return !!it && it.tl.some(function (e) { return e[0] === "more"; }); }
+  function btn(act, key, label) { return '<button type="button" data-act="' + act + '">' + kc(key) + label + "</button>"; }
+  function bar() {
+    var l, r;
+    if (isSum()) { l = btn("open", "↵", "Go to entry"); r = btn("tab", "⇥", "Next tab"); }
+    else if (selId === "low") { l = btn("open", "↵", lowOpen ? "Collapse" : "Expand"); r = btn("tab", "⇥", "Next tab"); }
+    else if (isLow(selId)) { l = btn("open", "↵", "Open") + btn("done", "⌫", "Done") + (undo.length ? btn("undo", "⌘Z", "Undo") : ""); r = btn("tab", "⇥", "Next tab"); }
+    else if (step) { l = btn("left", "←", "Sooner") + btn("right", "→", "Later") + btn("confirm", "↵", "Snooze until " + SNOOZE[step - 1].until); r = btn("cancel", "esc", "Cancel"); }
+    else { l = btn("right", "→", "Snooze") + btn("open", "↵", "Open") + (hasMore() ? btn("expand", "space", expanded[selId] ? "Collapse" : "Expand") : "") + btn("done", "⌫", "Done") + (undo.length ? btn("undo", "⌘Z", "Undo") : ""); r = btn("tab", "⇥", "Next tab"); }
+    return "<div>" + l + "</div><div>" + r + "</div>";
+  }
+  var snzHtml = SNOOZE.map(function (s, i) { return '<button type="button" tabindex="-1" data-snz="' + (i + 1) + '">' + s.label + "</button>"; }).join("");
+  function render() {
+    step = 0;
+    var all = visible(), vis = inTab();
+    if (navList().indexOf(selId) < 0) selId = vis.length ? vis[0].id : (navList()[0] || "");
+    var sm = sums(), html = "";
+    if (sm.length) {
+      html += '<div class="sum">';
+      sm.forEach(function (x, i) {
+        html += '<div class="sumrow' + (selId === "s:" + x.id ? " sel" : "") + '" data-sum="' + x.id + '">' + kc(i + 1) + "<span><b>" + x.act + "</b> " + x.text + "</span>" +
+          (i === 0 ? '<span class="aib">AI</span>' : "") + "</div>";
+      });
+      html += "</div>";
+    }
+    html += '<div class="tabs" role="tablist">';
+    SECTIONS.forEach(function (s) {
+      var n = all.filter(function (it) { return it.sec === s.id; }).length, on = s.id === tab;
+      html += '<button type="button" role="tab" aria-selected="' + on + '" class="tabbtn' + (on ? " on" : "") + '" data-tab="' + s.id + '">' + s.name +
+        (n ? '<span class="n">' + n + "</span>" : "") + "</button>";
+    });
+    html += '</div><div class="list">';
+    vis.forEach(function (it) {
+      var sel = it.id === selId;
+      html += '<div class="slot' + (sel ? " sel" : "") + '" data-id="' + it.id + '"><div class="snz">' + snzHtml + '</div><div class="row' + (sel ? " sel" : "") +
+        '"><span class="dot ' + it.tone + '"></span><span class="title">' + it.title + '</span><span class="age">' + it.age +
+        '</span><span class="why">' + it.why + " · " + it.ref + "</span>" + timeline(it) + "</div></div>";
+    });
+    if (!vis.length) html += '<div class="empty">Nothing here needs you.</div>';
+    var lw = lows();
+    if (lw.length) {
+      html += '<div class="lowsep"></div><div class="lowhead' + (selId === "low" ? " sel" : "") + '"><span class="dot hollow"></span><span>' + lw.length +
+        (lw.length === 1 ? " update" : " updates") + ' set aside as unimportant</span><span class="aib">AI</span></div>';
+      if (lowOpen) lw.forEach(function (x) {
+        html += '<div class="lowrow' + (selId === x.id ? " sel" : "") + '" data-low="' + x.id + '"><span class="dot"></span><span><span class="t">' + x.title +
+          "</span> · " + x.why + '</span><span class="ref">' + x.ref + "</span></div>";
+      });
+    }
+    html += '</div><div class="bar">' + bar() + "</div>";
+    panel.innerHTML = html;
+  }
+  function say(t, canUndo) {
+    clearTimeout(toastTimer);
+    toast.innerHTML = t + (canUndo ? '<button type="button">Undo</button>' : "");
+    toast.classList.toggle("show", !!t);
+    if (t) toastTimer = setTimeout(function () { toast.classList.remove("show"); }, 4000);
+  }
+  function move(d) {
+    var nav = navList(); if (!nav.length) return;
+    selId = nav[Math.max(0, Math.min(nav.length - 1, nav.indexOf(selId) + d))]; render();
+  }
+  function switchTab(d) {
+    var i = SECTIONS.findIndex(function (s) { return s.id === tab; });
+    tab = SECTIONS[(i + d + SECTIONS.length) % SECTIONS.length].id; render();
+  }
+  function slide(d) {
+    var slot = panel.querySelector(".slot.sel"); if (!slot) return;
+    step = Math.max(0, Math.min(SNOOZE.length, step + d));
+    slot.classList.toggle("slid", step > 0);
+    slot.querySelectorAll(".snz button").forEach(function (b, i) { b.classList.toggle("shown", i < step); b.classList.toggle("on", i + 1 === step); });
+    slot.querySelector(".row").style.transform = step ? "translateX(" + (step * 24 + 6) + "px)" : "";
+    panel.querySelector(".bar").innerHTML = bar();
+    if (step) say("");
+  }
+  function hide(kind, msg) {
+    var nav = navList(), i = nav.indexOf(selId);
+    if (i < 0 || isSum() || selId === "low") return;
+    hidden[selId] = true; undo.push({ id: selId, kind: kind });
+    selId = nav[i + 1] || nav[i - 1] || "";
+    render(); say(msg, true);
+  }
+  function act(name) {
+    if (name === "right") slide(1);
+    else if (name === "left") slide(-1);
+    else if (name === "cancel") slide(-step);
+    else if (name === "confirm") { if (step) hide("snooze", "Snoozed until " + SNOOZE[step - 1].until); }
+    else if (name === "done") hide("done", "Marked done");
+    else if (name === "open") {
+      if (isSum()) { jump(selId.slice(2)); return; }
+      if (selId === "low") { lowOpen = !lowOpen; render(); return; }
+      var it = ITEMS.concat(LOW).filter(function (x) { return x.id === selId && !hidden[x.id]; })[0]; if (it) say("Would open " + it.ref + " on GitHub");
+    }
+    else if (name === "undo") { var u = undo.pop(); if (u) { delete hidden[u.id]; selId = u.id; if (isLow(u.id)) lowOpen = true; else tab = ITEMS.filter(function (x) { return x.id === u.id; })[0].sec; render(); say("Restored"); } }
+    else if (name === "tab") switchTab(1);
+    else if (name === "expand") { if (selId === "low") { lowOpen = !lowOpen; render(); } else if (hasMore()) { expanded[selId] = !expanded[selId]; render(); } }
+  }
+  panel.addEventListener("click", function (e) {
+    var b = e.target.closest("button");
+    if (b) {
+      var sl = b.closest(".slot[data-id]"); if (sl) selId = sl.dataset.id;
+      if (b.dataset.tab) { tab = b.dataset.tab; render(); }
+      else if (b.dataset.snz) { step = +b.dataset.snz; act("confirm"); }
+      else act(b.dataset.act);
+      panel.focus(); return;
+    }
+    var sr = e.target.closest(".sumrow"); if (sr) { jump(sr.dataset.sum); return; }
+    if (e.target.closest(".lowhead")) { selId = "low"; lowOpen = !lowOpen; render(); return; }
+    var lr = e.target.closest(".lowrow"); if (lr) { selId = lr.dataset.low; render(); return; }
+    var r = e.target.closest(".slot[data-id]");
+    if (r && r.dataset.id !== selId) { selId = r.dataset.id; render(); }
+  });
+  panel.addEventListener("keydown", function (e) {
+    if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === "z") { act("undo"); e.preventDefault(); return; }
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    var k = e.key.length === 1 ? e.key.toLowerCase() : e.key, used = true;
+    if (k === "ArrowDown" || k === "j") move(1);
+    else if (k === "ArrowUp" || k === "k") move(-1);
+    else if (k === "ArrowRight" || k === "l") slide(1);
+    else if (k === "ArrowLeft" || k === "h") slide(-1);
+    else if (k >= "1" && k <= "3") { var x = sums()[+k - 1]; if (x) jump(x.id); }
+    else if (k === "Enter") act(step ? "confirm" : "open");
+    else if (k === "Escape") { if (step) slide(-step); else panel.blur(); }
+    else if (k === "Backspace" || k === "Delete") act("done");
+    else if (k === "Tab") switchTab(e.shiftKey ? -1 : 1);
+    else if (k === " ") act("expand");
+    else used = false;
+    if (used) e.preventDefault();
+  });
+  toast.addEventListener("click", function (e) { if (e.target.closest("button")) { act("undo"); panel.focus(); } });
+  render();
+})();
+</script>
+</body>
+</html>
