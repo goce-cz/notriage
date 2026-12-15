@@ -20,6 +20,8 @@ final class SettingsController {
     private(set) var saveError: String?
 
     @ObservationIgnored let store: SettingsStore?
+    /// Model names the AI pane's model box offers (Codex's come from the CLI).
+    @ObservationIgnored var models = ModelLists()
     /// Called after every change with (old, new).
     @ObservationIgnored var onChange: (Settings, Settings) -> Void = { _, _ in }
     @ObservationIgnored private var pendingSave: Task<Void, Never>?
@@ -178,12 +180,73 @@ final class SettingsController {
     }
 }
 
+/// Model lists the CLIs can give (only Codex can: `codex debug models`), loaded off the main thread when the AI pane
+/// shows a provider that has one, and kept for the session. A failed load (command missing, error, 5 s timeout,
+/// unreadable output) leaves the list nil, so the box offers "Default" and free text; it is tried again next time.
+@MainActor @Observable
+final class ModelLists {
+    private(set) var codex: [AIModelChoice]?
+    private(set) var isLoading = false
+    @ObservationIgnored var loader: @Sendable (Settings.AIProvider) -> [AIModelChoice]? = { listModels(for: $0) }
+
+    init() {}
+    /// Fixed lists (renders, self check): never runs anything.
+    init(codex: [AIModelChoice]?) {
+        self.codex = codex
+        loader = { _ in nil }
+    }
+
+    func listed(for provider: Settings.AIProvider) -> [AIModelChoice]? { provider == .codexCLI ? codex : nil }
+
+    /// Starts a load for `provider` when it can list models and none is held yet.
+    func load(_ provider: Settings.AIProvider) {
+        guard provider == .codexCLI, codex == nil, !isLoading else { return }
+        isLoading = true
+        let loader = loader
+        Task.detached(priority: .utility) { [weak self] in
+            let result = loader(provider)
+            await self?.finish(result)
+        }
+    }
+
+    private func finish(_ result: [AIModelChoice]?) {
+        isLoading = false
+        if let result { codex = result }
+    }
+}
+
 /// When a control is enabled, as pure rules (the view and the self check use these).
 enum SettingsUI {
     /// "Count comments as picking up" only matters while picked-up team requests are hidden.
     static func commentCountsEnabled(_ r: Settings.Rules) -> Bool { r.teamHideWhenPickedUp }
     /// "Only when auto-merge is off" only matters while "ready to merge" is shown.
     static func readyOnlyWithoutAutoMergeEnabled(_ r: Settings.Rules) -> Bool { r.mineShowReadyToMerge }
+    /// The model box's first entry: no `--model` flag (stored as no value).
+    static let defaultModelLabel = "Default"
+    /// The model box's drop-down: "Default" (empty value), then for Claude the aliases from its help
+    /// (`suggestedModels`), for Codex what `codex debug models` listed (`listed`, nil while unknown). Free text still works.
+    static func modelChoices(for provider: Settings.AIProvider, listed: [AIModelChoice]? = nil) -> [AIModelChoice] {
+        var out = [AIModelChoice(value: "", name: defaultModelLabel)]
+        switch provider {
+        case .off: break
+        case .claudeCLI: out += suggestedModels(for: provider).map { AIModelChoice(value: $0, name: $0) }
+        case .codexCLI: out += listed ?? []
+        }
+        return out
+    }
+    /// The value for what was typed or picked: a choice's shown name gives its value ("GPT-6-Luna" -> "gpt-6-luna",
+    /// "Default" -> empty); anything else is kept as typed, trimmed.
+    static func modelValue(_ text: String, choices: [AIModelChoice]) -> String {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let c = choices.first(where: { $0.name.caseInsensitiveCompare(t) == .orderedSame }) { return c.value }
+        if t.caseInsensitiveCompare(defaultModelLabel) == .orderedSame { return "" }
+        return t
+    }
+    /// What the model box's text is stored as: nil for empty (the tool's default, no --model flag).
+    static func storedModel(_ text: String, choices: [AIModelChoice] = []) -> String? {
+        let v = modelValue(text, choices: choices)
+        return v.isEmpty ? nil : v
+    }
     /// The three AI features need a provider.
     static func aiFeaturesEnabled(_ ai: Settings.AI) -> Bool { ai.isEnabled }
     /// "Show my own activity", in menu order.

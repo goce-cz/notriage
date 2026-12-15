@@ -4,7 +4,12 @@ import NotriageCore
 
 /// `--render <file.png> [--live] [--tab <name>] [--dark|--light] [--snoozing N] [--done-pending] [--drag DX] [--select N] [--expand] [--toast <text>] [--delete N] [--done-tab] [--all-done] [--syncing] [--sync-failed]`
 /// Own activity in timelines: `[--own collapsed|full|hidden]`.
-/// AI (demo insights are on by default): `[--ai-off] [--ai-error] [--ai-busy] [--no-start-here] [--no-entry-summaries] [--no-set-aside] [--summary N] [--set-aside] [--set-aside-open N]`
+/// AI (demo insights are on by default): `[--ai-off] [--ai-setup-dismissed] [--ai-error] [--ai-error-generic] [--ai-busy] [--ai-generating]
+/// [--no-start-here] [--no-entry-summaries] [--no-set-aside] [--summary N] [--set-aside] [--set-aside-open N]`
+/// The strip above the tabs: `--ai-off` the setup line (`--ai-setup-dismissed`: gone), `--ai-generating` the first generation
+/// running ("Summarising…"), `--ai-busy` a newer generation running with the earlier lines shown, `--ai-error` a failure whose
+/// fix is in settings (not signed in: Configure and Retry), `--ai-error-generic` another failure (Retry only); with
+/// `--no-start-here` the error line stands alone.
 /// Renders the panel with demo data (or live data with --live) offscreen to a PNG (2x), so the look can be checked without a screen.
 @MainActor
 enum Renderer {
@@ -33,6 +38,7 @@ enum Renderer {
             // --ai-busy: a newer generation is running (after one done). No cache for these two, so the async path is taken.
             var settings = DemoData.aiSettings
             if args.contains("--ai-off") { settings.ai.provider = .off }
+            if args.contains("--ai-setup-dismissed") { settings.ai.setupPromptDismissed = true }
             // --own collapsed|full|hidden: how your own events show in timelines (default: collapsed).
             if let name = value("--own") {
                 guard let mode = Settings.OwnActivity(rawValue: name.lowercased()) else {
@@ -46,8 +52,13 @@ enum Renderer {
                 settings.ai[keyPath: path] = false
             }
             var source: InsightsSource = DemoInsightsSource()
-            if args.contains("--ai-error") { source = FailingInsightsSource(message: "claude: not logged in (run `claude login`)") }
-            if args.contains("--ai-busy") { source = UncachedInsightsSource(base: DemoInsightsSource()) }
+            if args.contains("--ai-error") {
+                source = FailingInsightsSource(error: AIError.notSignedIn(provider: .claudeCLI, message: "Invalid API key · Please run /login"))
+            }
+            if args.contains("--ai-error-generic") {
+                source = FailingInsightsSource(error: AIError.cliFailed(status: 1, message: "API Error: 529 {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}"))
+            }
+            if args.contains("--ai-busy") || args.contains("--ai-generating") { source = UncachedInsightsSource(base: DemoInsightsSource()) }
             model = DemoData.makeModel(settings: settings, insights: source)
             model.startGeneration = { _, _ in }   // renders never run anything in the background
             model.insightsDebounce = 0
@@ -56,7 +67,9 @@ enum Renderer {
                 model.finishLoad(.failure(LoadFailure(message: "gh: could not reach api.github.com")))
             } else if !args.contains("--syncing") {
                 model.apply(DemoData.panelData)
-                model.generateInsightsNow()
+                // --ai-generating: the first generation never answers. --ai-busy: a second sync starts a newer one.
+                if !args.contains("--ai-generating") { model.generateInsightsNow() }
+                if args.contains("--ai-busy") { model.apply(DemoData.panelData) }
             }
         }
         model.panelDidOpen()
@@ -80,7 +93,6 @@ enum Renderer {
             model.ui.setAsideOpen = true
             model.ui.focus = model.setAside.indices.contains(n - 1) ? .setAside(model.setAside[n - 1].key) : .setAsideHeader
         }
-        if args.contains("--ai-busy") { model.handle(.delete) }
         // --snoozing N: N times Right; a negative N is Left instead (--snoozing -1: done pending). --done-pending: the same as -1.
         if let n = value("--snoozing").flatMap(Int.init) {
             for _ in 0..<abs(n) { model.handle(n < 0 ? .left : .right) }

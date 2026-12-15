@@ -2,9 +2,13 @@ import Foundation
 import NotriageCore
 
 // Usage: notriage [--snapshot file.json] [--save file.json] [--json]
+//        notriage --cost [--syncs N] [--save file.json]
 //   --snapshot  read a saved snapshot instead of calling GitHub
 //   --save      write the fetched snapshot to a file
 //   --json      print the tabs as JSON instead of text
+//   --cost      run what one app sync runs (the snapshot, then the timelines of the entries in tabs) and print
+//               the GraphQL points each part used and the allowance left; --syncs N runs N syncs in a row with
+//               the timeline cache kept between them, as the app does
 var args = Array(CommandLine.arguments.dropFirst())
 func option(_ name: String) -> String? {
     guard let i = args.firstIndex(of: name), i + 1 < args.count else { return nil }
@@ -15,7 +19,38 @@ func flag(_ name: String) -> Bool {
     args.remove(at: i); return true
 }
 
+/// `--cost`: one or more syncs with the GraphQL points they used.
+func runCost(syncs: Int, savePath: String?) throws {
+    let meter = GitHubCostMeter.shared
+    let cache = TimelineCache()
+    let resets = DateFormatter(); resets.dateFormat = "HH:mm:ss"
+    for sync in 1...max(syncs, 1) {
+        let (snapshot, snapshotCost, snapshotRequests) = try meter.measure { try fetchSnapshot() }
+        if sync == 1, let savePath { try JSONEncoder.triage.encode(snapshot).write(to: URL(fileURLWithPath: savePath)) }
+        let shown = Set(triage(snapshot).values.flatMap { $0.map(\.key) })
+        let requests = timelineRequests(for: snapshot, shown: shown)
+        let stale = cache.stale(requests, viewer: snapshot.viewer)
+        let (_, timelineCost, timelineRequests) = try meter.measure {
+            try cache.timelines(for: requests, viewer: snapshot.viewer) {
+            try fetchTimelines($0, viewer: snapshot.viewer, reviewCounts: timelineReviewCounts(snapshot))
+        }
+        }
+        print("sync \(sync): \(snapshot.items.count) items, \(requests.count) entries in tabs")
+        print("  snapshot:  \(snapshotCost) points in \(snapshotRequests) GraphQL requests")
+        print("  timelines: \(timelineCost) points in \(timelineRequests) GraphQL requests (\(stale.count) of \(requests.count) fetched, the rest cached)")
+        print("  total:     \(snapshotCost + timelineCost) points")
+        if let last = meter.last {
+            print("  remaining: \(last.remaining) points, window resets at \(resets.string(from: last.resetAt))")
+        }
+    }
+}
+
 do {
+    if flag("--cost") {
+        let syncs = option("--syncs").flatMap(Int.init) ?? 1
+        try runCost(syncs: syncs, savePath: option("--save"))
+        exit(0)
+    }
     let snapshotPath = option("--snapshot"), savePath = option("--save"), asJSON = flag("--json")
     let snapshot: Snapshot
     if let snapshotPath {

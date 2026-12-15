@@ -18,8 +18,6 @@ public struct AIPrompt: Sendable, Equatable {
     public var stackKeys: [[String]]
     /// Entries with more than `longThreadEvents` events by others than the viewer in what is shown: the only ones that may get a summary.
     public var longThreadKeys: Set<String>
-    /// Entries that may never be set aside (see `protectedFromSetAside`).
-    public var protectedKeys: Set<String>
     public var features: Features
 
     public struct Features: Sendable, Equatable {
@@ -31,7 +29,7 @@ public struct AIPrompt: Sendable, Equatable {
 }
 
 /// Bumped whenever the payload format changes in a way the hash would not see.
-let aiPromptFormatVersion = 2
+let aiPromptFormatVersion = 3  // 3: set-aside no longer filtered by protected entries in code
 /// Events shown per entry when it was never marked done.
 let aiRecentEvents = 15
 /// Events shown at most since the entry was marked done.
@@ -90,7 +88,6 @@ private func buildAIPrompt(_ input: AIInput, features: AIPrompt.Features, recent
     }
 
     var longKeys = Set<String>()
-    var protected = Set<String>()
     var blocks: [String] = []
     for e in entries {
         let item = itemsByKey[e.key]
@@ -109,7 +106,6 @@ private func buildAIPrompt(_ input: AIInput, features: AIPrompt.Features, recent
         }
         // The viewer's own events (shown as "you") do not make a thread long; only other people's do.
         if shown.filter({ !isOwn($0, viewer: viewer) }).count > aiLongThreadEvents { longKeys.insert(e.key) }
-        if protectedFromSetAside(e, item: item, shown: shown, viewer: viewer) { protected.insert(e.key) }
 
         var lines: [String] = []
         var head = "[\(e.key)] tab=\(e.tab.rawValue) tone=\(e.tone.rawValue) updated=\(aiDate(e.updatedAt))"
@@ -146,7 +142,7 @@ private func buildAIPrompt(_ input: AIInput, features: AIPrompt.Features, recent
 
     let system = aiSystemPrompt(features)
     return AIPrompt(system: system, payload: payload, cacheKey: "", visibleKeys: visibleKeys, stackKeys: stackKeys,
-                    longThreadKeys: longKeys, protectedKeys: protected, features: features)
+                    longThreadKeys: longKeys, features: features)
         .withKey(provider: input.settings.provider, model: input.settings.model)
 }
 
@@ -200,33 +196,6 @@ extension AIPrompt {
         copy.cacheKey = h.finalize().map { String(format: "%02x", $0) }.joined()
         return copy
     }
-}
-
-// MARK: - Guard rails decided in code
-
-/// True when the entry must never be set aside: a review requested from the viewer by name, changes
-/// requested or failing CI on the viewer's own PR, or a direct mention with a question (or a direct
-/// mention whose comments are not available to check).
-func protectedFromSetAside(_ e: Entry, item: Item?, shown: [TimelineEvent], viewer: String) -> Bool {
-    let v = viewer.lowercased()
-    if e.tab == .direct { return true }
-    if let item {
-        if item.isPullRequest && item.requestedUsers.contains(where: { $0.lowercased() == v }) { return true }
-        if item.author.lowercased() == v {
-            if item.reviewDecision == .changesRequested || item.checks == .failure { return true }
-        }
-    }
-    if e.tab == .mine && (e.tone == .blocked) && (e.reason.localizedCaseInsensitiveContains("changes") || e.reason.localizedCaseInsensitiveContains("CI is failing")) {
-        return true
-    }
-    // A comment by someone else that names the viewer and asks something.
-    let mentionsWithQuestion = shown.contains { ev in
-        guard ev.kind == .comment || ev.kind == .changesRequested, ev.actor.lowercased() != v, let body = ev.body else { return false }
-        return body.lowercased().contains("@" + v) && body.contains("?")
-    }
-    if mentionsWithQuestion { return true }
-    if e.tab == .mention && e.reason == "You were mentioned" && !shown.contains(where: { $0.kind == .comment }) { return true }
-    return false
 }
 
 // MARK: - Formatting

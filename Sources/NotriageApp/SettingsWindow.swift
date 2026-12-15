@@ -10,6 +10,8 @@ import SwiftUI
 final class SettingsWindowController: NSObject, NSWindowDelegate {
     static let title = "Notriage Settings"
     private let controller: SettingsController
+    /// The pane shown; set by `show(pane:)` whether or not the window is already open.
+    let selection = SettingsSelection()
     private var window: NSWindow?
 
     init(controller: SettingsController) {
@@ -17,7 +19,9 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         super.init()
     }
 
-    func show() {
+    /// Opens the window (or brings it to the front), on `pane` when given; otherwise on the pane last shown.
+    func show(pane: SettingsPane? = nil) {
+        if let pane { selection.pane = pane }
         let window = self.window ?? makeWindow()
         self.window = window
         if NSApp.activationPolicy() != .regular { NSApp.setActivationPolicy(.regular) }
@@ -28,7 +32,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     }
 
     private func makeWindow() -> NSWindow {
-        let host = NSHostingController(rootView: SettingsView(controller: controller))
+        let host = NSHostingController(rootView: SettingsView(controller: controller, selection: selection))
         host.sizingOptions = []
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: SettingsView.windowSize.width, height: SettingsView.windowSize.height),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],

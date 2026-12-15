@@ -114,8 +114,10 @@ final class PanelModel {
     private(set) var insights: AIInsights?
     /// A generation is running (a very quiet sign next to the AI mark).
     private(set) var aiBusy = false
-    /// "claude exited with status 1": the last generation failed (one quiet line). Cleared by the next success.
-    private(set) var aiError: String?
+    /// The last generation failed (one quiet line with Retry). Cleared by the next success or a retry.
+    private(set) var aiError: AIFailure?
+    /// "Retry" was clicked and its generation is running: the strip says "Summarising…" even with insights held.
+    private(set) var aiRetrying = false
     /// "Start here" lines with at least one visible entry, at most three.
     private(set) var startHere: [ShownStartHere] = []
     /// Entries set aside as unimportant, in tab then display order, each once.
@@ -173,6 +175,8 @@ final class PanelModel {
     @ObservationIgnored var insightsDebounce: Double = 1.5
     /// Starts a generation off the main thread and reports back through `receiveInsights`. Replaced by the self check.
     @ObservationIgnored var startGeneration: ((AIInput, InsightsRequest) -> Void)?
+    /// Whether the last generation started was forced past the engine's failure memory (Retry). For the self check.
+    @ObservationIgnored private(set) var lastStartForced = false
     /// The current settings: rules for triage, wake and done for hiding, the snooze presets.
     private(set) var settings: Settings
     @ObservationIgnored let clock: () -> Date
@@ -182,6 +186,11 @@ final class PanelModel {
     @ObservationIgnored var onCountChange: (Int) -> Void = { _ in }
     /// After new data was applied: the data and the tabs after snooze and done (set-aside entries included). For banners.
     @ObservationIgnored var onLoaded: (PanelData, [TriageTab: [Entry]]) -> Void = { _, _ in }
+    /// "Configure" in the AI strip: open the settings window on the AI pane.
+    @ObservationIgnored var onConfigureAI: () -> Void = {}
+    /// Changes a setting from the panel (e.g. "Dismiss" on the setup line). The app routes it through the settings
+    /// controller, which saves and calls `updateSettings`; without one (renders, self check) it applies in memory.
+    @ObservationIgnored var editSettings: ((inout Settings) -> Void) -> Void = { _ in }
 
     init(source: PanelDataSource, store: StateStore, hide: @escaping HideFunction,
          options: @escaping (Date, Settings.Snooze) -> [SnoozeOption] = { snoozeOptions($1, now: $0) },
@@ -197,6 +206,11 @@ final class PanelModel {
         self.makeOptions = options
         self.clock = clock
         self.errorText = storeError
+        self.editSettings = { [unowned self] mutate in
+            var next = self.settings
+            mutate(&next)
+            self.updateSettings(next)
+        }
         do { states = try store.all() } catch { errorText = "Could not read saved state: \(error)" }
     }
 
@@ -462,7 +476,7 @@ final class PanelModel {
         guard let request = currentRequest else {
             debounce?.cancel(); debounce = nil
             if insights != nil || aiError != nil || aiBusy || runningRequest != nil {
-                insights = nil; aiError = nil; aiBusy = false
+                insights = nil; aiError = nil; aiBusy = false; aiRetrying = false
                 runningRequest = nil; appliedRequest = nil; failedRequest = nil
                 applyInsights()
             }
@@ -484,16 +498,17 @@ final class PanelModel {
         if isNewLoad { startRequest() }
     }
 
-    private func startRequest() {
+    private func startRequest(force: Bool = false) {
         guard runningRequest == nil, let request = currentRequest, let input = currentInput(),
               request != appliedRequest else { return }
         runningRequest = request
         aiBusy = true
+        lastStartForced = force
         if let startGeneration { startGeneration(input, request); return }
         let source = insightsSource
         Task.detached(priority: .utility) {
             let result: Result<AIInsights, Error>
-            do { result = .success(try source.insights(for: input)) } catch { result = .failure(error) }
+            do { result = .success(try source.insights(for: input, force: force)) } catch { result = .failure(error) }
             await self.receiveInsights(result, for: request)
         }
     }
@@ -502,6 +517,7 @@ final class PanelModel {
     func receiveInsights(_ result: Result<AIInsights, Error>, for request: InsightsRequest) {
         if runningRequest == request { runningRequest = nil }
         aiBusy = runningRequest != nil
+        if !aiBusy { aiRetrying = false }
         // An answer is stale only when a newer sync or other AI settings came in meanwhile. A done or snooze during the
         // run just hides entries; the answer still applies and is filtered locally.
         guard let current = currentRequest, request.loadID == current.loadID, request.ai == current.ai else {
@@ -515,7 +531,7 @@ final class PanelModel {
         case .failure(let error):
             NSLog("Notriage: AI insights failed: %@", String(describing: error))
             failedRequest = request
-            aiError = shortReason(error)
+            aiError = AIFailure(error, provider: request.ai.provider)
         }
     }
 
@@ -526,6 +542,37 @@ final class PanelModel {
         aiError = nil
         applyInsights()
     }
+
+    /// "Retry" on the error line: ask again now, past the engine's memory of the failure. The line turns into
+    /// "Summarising…" until the answer comes.
+    func retryInsights() {
+        guard currentRequest != nil, runningRequest == nil else { return }
+        debounce?.cancel(); debounce = nil
+        failedRequest = nil
+        aiError = nil
+        aiRetrying = true
+        startRequest(force: true)
+        if runningRequest == nil { aiRetrying = false }
+    }
+
+    // MARK: - The AI strip above the tabs
+
+    /// Provider off and the line not dismissed: "Turn on AI summaries…" with Configure and Dismiss.
+    var showsAISetupPrompt: Bool { !settings.ai.isEnabled && !settings.ai.setupPromptDismissed }
+    /// The first generation (or a retry) is running and no lines are shown: "Summarising…" with a spinner.
+    var showsAIGenerating: Bool {
+        settings.ai.isEnabled && aiBusy && aiError == nil && startHere.isEmpty && (insights == nil || aiRetrying)
+    }
+    /// Lines are shown and a newer generation runs: a small spinner next to the AI mark, the lines stay.
+    var showsAISpinnerByMark: Bool { aiBusy && !startHere.isEmpty }
+    /// Nothing to show: the strip takes no space.
+    var aiStripIsEmpty: Bool { !showsAISetupPrompt && !showsAIGenerating && startHere.isEmpty && aiError == nil }
+
+    /// "Configure": the settings window on the AI pane.
+    func configureAI() { onConfigureAI() }
+
+    /// "Dismiss" on the setup line: hidden for good (saved in the settings).
+    func dismissAISetupPrompt() { editSettings { $0.ai.setupPromptDismissed = true } }
 
     /// Renders: ask the source now, on this thread, and apply the result.
     func generateInsightsNow() {

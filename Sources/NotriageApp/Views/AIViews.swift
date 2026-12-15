@@ -23,41 +23,119 @@ struct AIMark: View {
     }
 }
 
-/// "Start here": up to three numbered lines above the tabs, one AI mark for the block, quiet text.
-/// A failed generation adds one quiet line (the lines from before stay).
+/// The strip above the tabs: "Start here" lines (up to three, one AI mark for the block, quiet text), or one quiet line
+/// instead: AI not set up (Configure, Dismiss), the first generation running ("Summarising…"), or a failed
+/// generation (Retry, and Configure when the fix is in settings; the full error in the tooltip). A failure with
+/// earlier lines on screen adds its line under them. With nothing to say it takes no space.
 struct StartHereBlock: View {
     let model: PanelModel
     var animated = true
     @Environment(\.palette) private var p
 
+    static let setupText = "Turn on AI summaries to see what needs you first."
+    static let generatingText = "Summarising\u{2026}"
+
     /// Roughly how tall the block is, so the list's share of the window leaves room for it.
     static func heightEstimate(_ model: PanelModel) -> CGFloat {
-        let rows = model.startHere.count + (model.aiError != nil ? 1 : 0)
-        return rows == 0 ? 0 : CGFloat(rows) * 28 + 22
+        if model.aiStripIsEmpty { return 0 }
+        let quiet = (model.showsAISetupPrompt || model.showsAIGenerating ? 1 : 0) + (model.aiError != nil ? 1 : 0)
+        return CGFloat(model.startHere.count + quiet) * 28 + 22
     }
 
     var body: some View {
         let lines = model.startHere
-        if !lines.isEmpty || model.aiError != nil {
+        if !model.aiStripIsEmpty {
             VStack(spacing: 2) {
                 ForEach(Array(lines.enumerated()), id: \.offset) { i, line in
                     StartHereRow(index: i, line: line, isSelected: model.ui.focus == .summary(i),
-                                 showMark: i == 0, busy: model.aiBusy, animated: animated)
+                                 showMark: i == 0, busy: model.showsAISpinnerByMark, animated: animated)
                         .onTapGesture { model.activateStartHere(i) }
                 }
-                if let error = model.aiError {
-                    HStack(spacing: 10) {
-                        Text("AI summary unavailable: \(error)").font(.system(size: 12)).foregroundStyle(p.t2)
-                            .lineLimit(1).truncationMode(.tail)
-                            .help(error)
-                        Spacer(minLength: 0)
-                        if lines.isEmpty { AIMark(busy: model.aiBusy, animated: animated) }
+                if model.showsAISetupPrompt {
+                    QuietStripLine(text: Self.setupText) {
+                        StripButton(title: "Configure", help: "Open the AI settings") { model.configureAI() }
+                        StripButton(title: "Dismiss", help: "Hide this for good; AI stays off") { model.dismissAISetupPrompt() }
                     }
-                    .padding(.vertical, 4).padding(.horizontal, 8)
+                } else if model.showsAIGenerating {
+                    QuietStripLine(text: Self.generatingText, leading: { StripSpinner(animated: animated) }) { EmptyView() }
+                }
+                if let failure = model.aiError {
+                    QuietStripLine(text: failure.message, help: failure.detail, showMark: lines.isEmpty) {
+                        if failure.fixInSettings {
+                            StripButton(title: "Configure", help: "Open the AI settings") { model.configureAI() }
+                        }
+                        StripButton(title: "Retry", help: "Ask again now") { model.retryInsights() }
+                    }
                 }
             }
             .padding(10)
             .overlay(alignment: .bottom) { Rectangle().fill(p.line).frame(height: 1) }
+        }
+    }
+}
+
+/// One quiet line of the strip: an optional leading spinner, the text (one line, cut at the end), small buttons after
+/// it, and the AI mark on the right.
+private struct QuietStripLine<Leading: View, Buttons: View>: View {
+    let text: String
+    var help: String?
+    var showMark = true
+    @ViewBuilder var leading: () -> Leading
+    @ViewBuilder var buttons: () -> Buttons
+    @Environment(\.palette) private var p
+
+    init(text: String, help: String? = nil, showMark: Bool = true,
+         @ViewBuilder leading: @escaping () -> Leading = { EmptyView() }, @ViewBuilder buttons: @escaping () -> Buttons) {
+        self.text = text; self.help = help; self.showMark = showMark; self.leading = leading; self.buttons = buttons
+    }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            leading()
+            Text(text).font(.system(size: 12)).foregroundStyle(p.t2)
+                .lineLimit(1).truncationMode(.tail)
+                .help(help ?? text)
+                .layoutPriority(1)
+            HStack(spacing: 6) { buttons() }.fixedSize()
+            Spacer(minLength: 0)
+            if showMark { AIMark() }
+        }
+        .padding(.vertical, 4).padding(.horizontal, 8)
+    }
+}
+
+/// A small quiet text button in the strip (drawn by hand, so offscreen renders show it too).
+struct StripButton: View {
+    let title: String
+    var help: String?
+    let action: () -> Void
+    @Environment(\.palette) private var p
+    @State private var hover = false
+
+    var body: some View {
+        Button(action: action) {
+            Text(title).font(.system(size: 11, weight: .medium)).foregroundStyle(p.t1)
+                .padding(.horizontal, 7).padding(.vertical, 2)
+                .background(RoundedRectangle(cornerRadius: 5).fill(hover ? p.line : p.chip))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hover = $0 }
+        .help(help ?? title)
+    }
+}
+
+/// A small spinner. Offscreen rendering cannot draw ProgressView (it shows a "not supported" sign), so renders get a
+/// still arc of the same size instead.
+struct StripSpinner: View {
+    var animated = true
+    @Environment(\.palette) private var p
+    var body: some View {
+        if animated {
+            ProgressView().controlSize(.small).scaleEffect(0.8).frame(width: 14, height: 14)
+        } else {
+            Circle().trim(from: 0.1, to: 0.8).stroke(p.t2, style: StrokeStyle(lineWidth: 1.6, lineCap: .round))
+                .frame(width: 11, height: 11).frame(width: 14, height: 14)
         }
     }
 }
@@ -82,7 +160,12 @@ struct StartHereRow: View {
                 if line.keys.count > 1 { StackMarker(count: line.keys.count) }
             }
             Spacer(minLength: 0)
-            if showMark { AIMark(busy: busy, animated: animated) }
+            if showMark {
+                HStack(spacing: 6) {
+                    if busy { StripSpinner(animated: animated).help("Updating\u{2026}") }
+                    AIMark()
+                }
+            }
         }
         .padding(.vertical, 4).padding(.horizontal, 8)
         .background(RoundedRectangle(cornerRadius: 7).fill(isSelected ? p.sel : Color.clear))

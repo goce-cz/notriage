@@ -100,6 +100,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             self?.closePanel()
         }
         model.onClose = { [weak self] in self?.closePanel() }
+        model.onConfigureAI = { [weak self] in self?.showSettings(pane: .ai) }
+        // "Dismiss" on the AI setup line goes through the settings controller, so it is saved like any other change.
+        model.editSettings = { [weak self] mutate in self?.settings.update(mutate) }
         model.onCountChange = { [weak self] n in self?.updateStatus(count: n) }
         hotKey = HotKey { [weak self] in self?.togglePanel() }
         if hotKey == nil { NSLog("Notriage: could not register the hotkey \(HotKeyConfig.display)") }
@@ -135,9 +138,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         timer?.tolerance = min(10, TimeInterval(seconds) / 10)
     }
 
-    @objc func openSettings() {
+    @objc func openSettings() { showSettings(pane: nil) }
+
+    /// The settings window, on `pane` when given ("Configure" in the panel's AI line opens the AI pane).
+    func showSettings(pane: SettingsPane?) {
         closePanel()
-        settingsWindow.show()
+        settingsWindow.show(pane: pane)
     }
 
     // MARK: - Menu bar item

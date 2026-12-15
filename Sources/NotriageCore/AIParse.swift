@@ -103,7 +103,8 @@ func normalizeEntryKey(_ k: String) -> String {
 /// - a line touching a stack covers the whole stack (visible keys, bottom first) followed by its other keys;
 ///   a later line touching a stack (or first key) already covered is dropped; at most 3 lines;
 /// - summaries only for long threads, one per key;
-/// - set-aside never for protected entries or entries in start-here.
+/// - set-aside: visible keys with a reason, once each, never an entry used in start-here. Otherwise the model's list is
+///   taken as returned (the prompt asks it to leave direct requests and questions to the viewer alone).
 func applyGuardRails(_ raw: RawInsights, prompt: AIPrompt, generatedAt: Date) -> AIInsights {
     let visible = Set(prompt.visibleKeys)
     var stackIndex: [String: Int] = [:]
@@ -148,7 +149,7 @@ func applyGuardRails(_ raw: RawInsights, prompt: AIPrompt, generatedAt: Date) ->
         for (k0, t) in raw.setAside {
             let k = normalizeEntryKey(k0)
             let reason = t.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard visible.contains(k), !prompt.protectedKeys.contains(k), !coveredKeys.contains(k), !reason.isEmpty, setAside[k] == nil else { continue }
+            guard visible.contains(k), !coveredKeys.contains(k), !reason.isEmpty, setAside[k] == nil else { continue }
             setAside[k] = reason
         }
     }

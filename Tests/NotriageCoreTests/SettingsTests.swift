@@ -34,10 +34,26 @@ let coreTeam = [core.key: [me, "alice", "bob"]]
     #expect(s.wake.onReviewRequest && s.wake.onDirectMention && s.wake.onOwnCIFailure)
     #expect(s.done.reappearOnNewActivity)
     #expect(s.snooze.presets == SnoozePreset.defaults && s.snooze.workingDaysOnly)
-    #expect(s.sync.intervalSeconds == 120 && s.sync.clampedIntervalSeconds == 120)
+    #expect(s.sync.intervalSeconds == 300 && s.sync.clampedIntervalSeconds == 300)
     #expect(!s.notifications.bannersEnabled)
     #expect(s.ai.provider == .off && s.ai.model == nil && !s.ai.isEnabled)
-    #expect(s.ai.startHereSummary && s.ai.entrySummaries && s.ai.setAsideUnimportant)
+    #expect(s.ai.startHereSummary && s.ai.entrySummaries && s.ai.setAsideUnimportant && !s.ai.setupPromptDismissed)
+}
+
+@Test func savedSyncIntervalKeepsItsValue() throws {
+    // Files written when the default was 2 minutes keep what they say; only a missing value takes the new default.
+    #expect(try decodeSettings(#"{"sync": {"intervalSeconds": 120}}"#).sync.intervalSeconds == 120)
+    #expect(try decodeSettings(#"{"sync": {}}"#).sync.intervalSeconds == 300)
+}
+
+@Test func decodeSetupPromptDismissed() throws {
+    // Files from before the setting existed: not dismissed.
+    #expect(try decodeSettings(#"{"ai": {"provider": "off", "model": null}}"#).ai.setupPromptDismissed == false)
+    #expect(try decodeSettings(#"{"ai": {"setupPromptDismissed": true}}"#).ai.setupPromptDismissed == true)
+    var s = Settings()
+    s.ai.setupPromptDismissed = true
+    #expect(try SettingsStore.decode(SettingsStore.encode(s)) == s)
+    #expect(throws: (any Error).self) { try decodeSettings(#"{"ai": {"setupPromptDismissed": "yes"}}"#) }
 }
 
 @Test func explicitDefaultSettingsEqualNoSettings() {
@@ -284,7 +300,7 @@ func decodeInvalidThrows(_ json: String) {
     s.wake.onOwnCIFailure = false; s.done.reappearOnNewActivity = false
     s.snooze.presets = [.init(dayOffset: 1, hour: 10, minute: 15)]; s.snooze.workingDaysOnly = false
     s.sync.intervalSeconds = 600; s.notifications.bannersEnabled = true
-    s.ai.provider = .codexCLI; s.ai.model = "o3"; s.ai.entrySummaries = false
+    s.ai.provider = .codexCLI; s.ai.model = "o3"; s.ai.entrySummaries = false; s.ai.setupPromptDismissed = true
     s.timeline.ownActivity = .hidden
     #expect(try SettingsStore.decode(SettingsStore.encode(s)) == s)
     let text = String(decoding: try SettingsStore.encode(s), as: UTF8.self)

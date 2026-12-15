@@ -189,12 +189,6 @@ func engine(_ runner: AIProcessRunner, cache: AICache? = nil, now: @escaping @Se
         #expect(onlySet.contains("TASK 1, \"set_aside\""))
     }
 
-    @Test func protectedEntries() throws {
-        let p = try #require(buildAIPrompt(busyInput()))
-        // #10 changes requested, #12 and #40 failing CI on own PRs, #20 direct review, #60 direct mention with a question.
-        #expect(p.protectedKeys == ["acme/app#10", "acme/app#12", "acme/app#20", "acme/app#40", "acme/app#60"])
-    }
-
     @Test func previousInsightsAppearFilteredAndDoNotChangeTheKey() throws {
         let p = try #require(buildAIPrompt(busyInput()))
         let prev = AIInsights(startHere: [StartHereLine(text: "Re-review #20: answered", keys: ["acme/app#20"]),
@@ -278,23 +272,29 @@ func engine(_ runner: AIProcessRunner, cache: AICache? = nil, now: @escaping @Se
         #expect(out.startHere[0].keys == ["acme/app#10", "acme/app#11", "acme/app#12"])
     }
 
-    @Test func setAsideGuardRails() throws {
+    @Test func setAsideIsTakenAsReturned() throws {
+        // No entry is protected in code: the model's list is taken as returned, minus unknown or hidden keys, entries
+        // used in start_here (stacks as one unit), empty reasons and duplicates. A direct review (#20), failing CI on
+        // the viewer's own PR (#40) and a question to the viewer (#60) are accepted when the model sets them aside.
         let p = try #require(buildAIPrompt(busyInput()))
         let raw = RawInsights(startHere: [StartHereLine(text: "Merge #30", keys: ["acme/app#30"]), StartHereLine(text: "Nudge #10", keys: ["acme/app#10"])],
                               setAside: [("acme/app#20", "direct review"), ("acme/app#40", "failing CI"), ("acme/app#60", "question"),
                                          ("acme/app#30", "in start here"), ("acme/app#11", "stack in start here"), ("acme/app#50", "Teammate is on it"),
-                                         ("acme/app#50", "duplicate")])
+                                         ("acme/app#50", "duplicate"), ("acme/app#999", "unknown"), ("acme/app#20", " ")])
         let out = applyGuardRails(raw, prompt: p, generatedAt: t(1))
-        #expect(out.setAside == ["acme/app#50": "Teammate is on it"])
+        #expect(out.setAside == ["acme/app#20": "direct review", "acme/app#40": "failing CI", "acme/app#60": "question",
+                                 "acme/app#50": "Teammate is on it"])
+        // The prompt still tells the model to leave them alone.
+        #expect(p.system.contains("Never set aside: a review requested from the viewer by name"))
+        #expect(p.system.contains("a mention that asks the viewer a question"))
     }
 
-    @Test func changesRequestedOnOwnPRIsProtected() throws {
+    @Test func changesRequestedOnOwnPRCanBeSetAside() throws {
         var input = busyInput()
         if let i = input.snapshot.items.firstIndex(where: { $0.number == 30 }) { input.snapshot.items[i].reviewDecision = .changesRequested }
         input.tabs = triage(input.snapshot)
         let p = try #require(buildAIPrompt(input))
-        #expect(p.protectedKeys.contains("acme/app#30"))
-        #expect(applyGuardRails(RawInsights(setAside: [("acme/app#30", "x")]), prompt: p, generatedAt: t(1)).setAside.isEmpty)
+        #expect(applyGuardRails(RawInsights(setAside: [("acme/app#30", "x")]), prompt: p, generatedAt: t(1)).setAside == ["acme/app#30": "x"])
     }
 
     @Test func summariesOnlyForLongThreads() throws {
@@ -506,9 +506,49 @@ func engine(_ runner: AIProcessRunner, cache: AICache? = nil, now: @escaping @Se
     }
 
     @Test func models() {
-        #expect(listModels(for: .claudeCLI) == nil && listModels(for: .codexCLI) == nil)
-        #expect(suggestedModels(for: .claudeCLI).contains("sonnet"))
-        #expect(suggestedModels(for: .off).isEmpty)
+        #expect(listModels(for: .claudeCLI) == nil && listModels(for: .off) == nil)
+        #expect(suggestedModels(for: .claudeCLI) == ["fable", "opus", "sonnet"])
+        #expect(suggestedModels(for: .off).isEmpty && suggestedModels(for: .codexCLI).isEmpty)
+    }
+
+    @Test func parsingCodexModels() {
+        let json = #"""
+        {"models":[{"slug":"gpt-6.3-astra","display_name":"GPT-6.3-Astra","visibility":"list","extra":{"x":[1,2]}},
+                   {"slug":"gpt-reserve","display_name":"GPT-Reserve","visibility":"hide"},
+                   {"slug":"gpt-6.1-terra","display_name":"","visibility":"list"},
+                   {"slug":"gpt-6.3-astra","display_name":"dup","visibility":"list"},
+                   {"display_name":"no slug","visibility":"list"},
+                   {"slug":"gpt-6-luna","display_name":"GPT-6-Luna","visibility":"list"}]}
+        """#
+        #expect(parseCodexModels(Data(json.utf8)) == [AIModelChoice(value: "gpt-6.3-astra", name: "GPT-6.3-Astra"),
+                                                       AIModelChoice(value: "gpt-6.1-terra", name: "gpt-6.1-terra"),
+                                                       AIModelChoice(value: "gpt-6-luna", name: "GPT-6-Luna")])
+        #expect(parseCodexModels(Data(#"{"models":[]}"#.utf8)) == [])
+        #expect(parseCodexModels(Data("not json".utf8)) == nil)
+        #expect(parseCodexModels(Data(#"{"data":[]}"#.utf8)) == nil)
+        #expect(parseCodexModels(Data(#"[1,2]"#.utf8)) == nil)
+    }
+
+    @Test func listingCodexModels() {
+        let ok = FakeRunner { _ in AIProcessResult(status: 0, stdout: Data(#"{"models":[{"slug":"m1","display_name":"M 1","visibility":"list"}]}"#.utf8), stderr: "") }
+        let found = { (_: Settings.AIProvider) in CLILocation(path: "/fake/codex", tried: []) }
+        #expect(listModels(for: .codexCLI, runner: ok, locate: found) == [AIModelChoice(value: "m1", name: "M 1")])
+        #expect(ok.requests.first?.arguments == ["debug", "models"] && ok.requests.first?.timeout == 5)
+        let failing = FakeRunner { _ in AIProcessResult(status: 2, stdout: Data(), stderr: "error: unrecognized subcommand 'debug'") }
+        #expect(listModels(for: .codexCLI, runner: failing, locate: found) == nil)
+        let slow = FakeRunner { _ in throw AIError.timedOut(seconds: 5) }
+        #expect(listModels(for: .codexCLI, runner: slow, locate: found) == nil)
+        let missing = FakeRunner { _ in AIProcessResult(status: 0, stdout: Data(), stderr: "") }
+        #expect(listModels(for: .codexCLI, runner: missing, locate: { _ in CLILocation(path: nil, tried: []) }) == nil && missing.requests.isEmpty)
+    }
+
+    /// One real run of the Codex path with the made-up busy-day input. Only with NOTRIAGE_CODEX_SMOKE=1 (it calls the model).
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["NOTRIAGE_CODEX_SMOKE"] == "1"))
+    func codexSmoke() throws {
+        let e = AIEngine(cache: AICache(url: nil), timeout: 180)
+        let out = try e.generate(busyInput(settings: aiSettings(.codexCLI, model: nil)))
+        print("codex smoke:", out)
+        #expect(out.generatedAt > Date.distantPast)
     }
 
     @Test func realRunnerTimesOutAndKills() throws {

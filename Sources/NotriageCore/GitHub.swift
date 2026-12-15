@@ -10,6 +10,8 @@ public enum GitHubError: Error, CustomStringConvertible {
     case ghFailed(command: String, status: Int32, stderr: String)
     case badResponse(command: String, detail: String)
     case graphQL([String])
+    /// The GraphQL allowance is (nearly) used up; no request was made, or GitHub refused it.
+    case rateLimited(resetAt: Date?, exhausted: Bool)
 
     public var description: String {
         switch self {
@@ -22,6 +24,8 @@ public enum GitHubError: Error, CustomStringConvertible {
             return "Unexpected response from `\(command)`: \(detail)"
         case .graphQL(let messages):
             return "GitHub GraphQL error: \(messages.joined(separator: "; "))"
+        case .rateLimited(let resetAt, let exhausted):
+            return rateLimitMessage(resetAt: resetAt, exhausted: exhausted)
         }
     }
 }
@@ -29,10 +33,22 @@ public enum GitHubError: Error, CustomStringConvertible {
 /// Fetches everything the rules need from GitHub.
 ///
 /// Searches and the long connections of a pull request (reviews, review threads, review-request
-/// events) are paginated to the end; the page sizes only change how many requests that takes and
-/// can be shrunk to exercise pagination. GitHub accepts 1...100 and the values are clamped to that.
-public func fetchSnapshot(searchPageSize: Int = 50, nestedPageSize: Int = 100) throws -> Snapshot {
-    let sizes = PageSizes(search: min(max(searchPageSize, 1), 100), nested: min(max(nestedPageSize, 1), 100))
+/// events, pending review requests) are paginated to the end; the page sizes only change how many
+/// requests that takes and can be shrunk to exercise pagination. GitHub accepts 1...100 and the
+/// values are clamped to that.
+///
+/// GitHub prices a GraphQL query by how many nodes it could return, so the sizes are chosen to keep
+/// that low (see `PageSizes`): a cheap first request counts the results of each search, each search
+/// then asks for exactly that many, and review threads (whose last comment is a nested connection,
+/// the expensive part) come `threadPageSize` at a time, with the rest fetched only for the pull
+/// requests that have more.
+///
+/// Throws `GitHubError.rateLimited` without asking GitHub when the last known allowance is below
+/// `rateLimitReserve` and the window has not reset yet.
+public func fetchSnapshot(searchPageSize: Int = 50, nestedPageSize: Int = 100, threadPageSize: Int = 10) throws -> Snapshot {
+    try checkRateLimitAllowance()
+    let clamp = { (n: Int) in min(max(n, 1), 100) }
+    let sizes = PageSizes(search: clamp(searchPageSize), nested: clamp(nestedPageSize), threads: clamp(threadPageSize))
     let search = try runSearches(sizes)
     let items = search.items
     let teamMembers = fetchTeamMembers(for: items)
@@ -164,9 +180,20 @@ func warn(_ message: String) {
 
 // MARK: - GraphQL searches
 
+/// Page sizes of the snapshot queries.
+///
+/// The cost of a query is the number of connection requests it could need: one per connection field
+/// for every node its parents could return. Under a search of `n` results each connection of a result
+/// costs `n` whatever its own `first:`; only connections with a connection inside multiply. That is
+/// review threads (`comments(last: 1)` in each), so they get a small first page, while reviews,
+/// review-request events and pending requests ask for `nested` at once for free.
 struct PageSizes {
+    /// Largest search page; a search asks for as many results as it has, up to this.
     var search: Int
+    /// Reviews, review-request events and pending requests per page, and every follow-up page.
     var nested: Int
+    /// Review threads in the search's first page.
+    var threads: Int
 }
 
 private let searchQueries: [(alias: String, query: String)] = [
@@ -196,12 +223,16 @@ private func reviewsConnection(_ size: Int, after cursor: String?) -> String {
 private func threadsConnection(_ size: Int, after cursor: String?) -> String {
     "reviewThreads(first: \(size)\(afterArgument(cursor))) { nodes { isResolved comments(last: 1) { nodes { author { login } } } } \(pageInfoFields) }"
 }
+private func requestsConnection(_ size: Int, after cursor: String?) -> String {
+    "reviewRequests(first: \(size)\(afterArgument(cursor))) { nodes { \(reviewerFields) } \(pageInfoFields) }"
+}
 private func timelineConnection(_ size: Int, after cursor: String?) -> String {
     "timelineItems(first: \(size)\(afterArgument(cursor)), itemTypes: [REVIEW_REQUESTED_EVENT]) { nodes { ... on ReviewRequestedEvent { createdAt \(reviewerFields) } } \(pageInfoFields) }"
 }
 
-private func searchFragments(nested: Int) -> String {
-    """
+private func searchFragments(_ sizes: PageSizes) -> String {
+    let nested = sizes.nested
+    return """
     fragment PR on PullRequest {
       id number title url isDraft updatedAt
       repository { nameWithOwner }
@@ -212,10 +243,10 @@ private func searchFragments(nested: Int) -> String {
       mergeable
       autoMergeRequest { enabledAt }
       commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
-      reviewRequests(first: 100) { nodes { \(reviewerFields) } \(pageInfoFields) }
+      \(requestsConnection(nested, after: nil))
       \(timelineConnection(nested, after: nil))
       \(reviewsConnection(nested, after: nil))
-      \(threadsConnection(nested, after: nil))
+      \(threadsConnection(sizes.threads, after: nil))
     }
     fragment Iss on Issue {
       number title url updatedAt
@@ -226,31 +257,65 @@ private func searchFragments(nested: Int) -> String {
     """
 }
 
-/// One request for the next page of each given search; the viewer is asked for on the first request only.
-private func searchDocument(_ pages: [(alias: String, query: String, cursor: String?)], includeViewer: Bool, sizes: PageSizes) -> String {
-    var lines = ["query {"]
-    if includeViewer { lines.append("  viewer { login }") }
+/// The viewer and the number of results of each search: one connection request per search, so it costs 1.
+func searchCountDocument() -> String {
+    var lines = ["query {", "  \(rateLimitField)", "  viewer { login }"]
+    for search in searchQueries {
+        lines.append("  \(search.alias): search(type: ISSUE, first: 1, query: \(gqlString(search.query))) { issueCount }")
+    }
+    lines.append("}")
+    return lines.joined(separator: "\n")
+}
+
+/// One request for the next page of each given search, `first` results each.
+private func searchDocument(_ pages: [(alias: String, query: String, cursor: String?, first: Int)], sizes: PageSizes) -> String {
+    var lines = ["query {", "  \(rateLimitField)"]
     for page in pages {
-        lines.append("  \(page.alias): search(type: ISSUE, first: \(sizes.search)\(afterArgument(page.cursor)), query: \(gqlString(page.query))) "
+        lines.append("  \(page.alias): search(type: ISSUE, first: \(page.first)\(afterArgument(page.cursor)), query: \(gqlString(page.query))) "
                      + "{ issueCount nodes { __typename ...PR ...Iss } \(pageInfoFields) }")
     }
     lines.append("}")
-    return lines.joined(separator: "\n") + "\n" + searchFragments(nested: sizes.nested)
+    return lines.joined(separator: "\n") + "\n" + searchFragments(sizes)
+}
+
+/// How many results to ask for: what the search still has by its last count, at least 1, at most `pageSize`.
+func searchPageFirst(issueCount: Int, fetched: Int, pageSize: Int) -> Int {
+    min(max(issueCount - fetched, 1), pageSize)
 }
 
 /// Follow-up query for the remaining pages of a pull request's connections; nil cursors are left out.
-private func pullRequestPagesDocument(id: String, reviews: String?, threads: String?, timeline: String?, size: Int) -> String {
+private func pullRequestPagesDocument(id: String, reviews: String?, threads: String?, timeline: String?, requests: String?, size: Int) -> String {
     var fields: [String] = []
+    if let requests { fields.append(requestsConnection(size, after: requests)) }
     if let reviews { fields.append(reviewsConnection(size, after: reviews)) }
     if let threads { fields.append(threadsConnection(size, after: threads)) }
     if let timeline { fields.append(timelineConnection(size, after: timeline)) }
-    return "query {\n  node(id: \(gqlString(id))) {\n    ... on PullRequest {\n      \(fields.joined(separator: "\n      "))\n    }\n  }\n}"
+    return "query {\n  \(rateLimitField)\n  node(id: \(gqlString(id))) {\n    ... on PullRequest {\n      \(fields.joined(separator: "\n      "))\n    }\n  }\n}"
 }
 
 struct GQLError: Decodable { var message: String; var type: String? }
 struct GQLResponse<D: Decodable>: Decodable {
     var data: D?
     var errors: [GQLError]?
+}
+
+private struct SearchCountData: Decodable {
+    struct Count: Decodable { var issueCount: Int }
+    var viewer: Login?
+    var direct: Count?
+    var team: Count?
+    var mine: Count?
+    var assigned: Count?
+
+    func count(for alias: String) -> Int? {
+        switch alias {
+        case "direct": return direct?.issueCount
+        case "team": return team?.issueCount
+        case "mine": return mine?.issueCount
+        case "assigned": return assigned?.issueCount
+        default: return nil
+        }
+    }
 }
 
 private struct SearchData: Decodable {
@@ -276,6 +341,7 @@ private struct PullRequestPagesData: Decodable {
         var reviews: Connection<SearchNode.ReviewNode>?
         var reviewThreads: Connection<SearchNode.ThreadNode>?
         var timelineItems: Connection<SearchNode.EventNode>?
+        var reviewRequests: Connection<SearchNode.RequestNode>?
     }
     var node: PullRequestPages?
 }
@@ -452,9 +518,13 @@ func runGraphQL<D: Decodable>(_ document: String, as type: D.Type, isUsable: (D)
     let args = ["api", "graphql", "-f", "query=\(document)"]
     let result = try runGH(args)
     let command = commandLine(args)
+    if let limit = (try? JSONDecoder.triage.decode(GQLResponse<RateLimitData>.self, from: result.stdout))?.data?.rateLimit {
+        GitHubCostMeter.shared.record(limit)
+    }
     // gh exits non-zero when the response carries `errors`, but still prints the body.
     guard let response = try? JSONDecoder.triage.decode(GQLResponse<D>.self, from: result.stdout) else {
         if result.status != 0 {
+            try throwIfRateLimited(result.stderr + "\n" + String(decoding: result.stdout, as: UTF8.self))
             throw GitHubError.ghFailed(command: command, status: result.status, stderr: result.stderr)
         }
         _ = try decode(GQLResponse<D>.self, result.stdout, command: command) // rethrows the decoding error
@@ -462,11 +532,27 @@ func runGraphQL<D: Decodable>(_ document: String, as type: D.Type, isUsable: (D)
     }
     let messages = (response.errors ?? []).map(\.message)
     guard let data = response.data, isUsable(data) else {
+        if (response.errors ?? []).contains(where: { $0.type == "RATE_LIMITED" }) || messages.contains(where: isRateLimitText) {
+            try throwIfRateLimited(nil)
+        }
         if !messages.isEmpty { throw GitHubError.graphQL(messages) }
         throw GitHubError.ghFailed(command: command, status: result.status, stderr: result.stderr)
     }
     for message in messages { warn("GitHub GraphQL: \(message)") }
     return data
+}
+
+/// The `rateLimit` field every document asks for; decoded on its own so the data types need not know about it.
+struct RateLimitData: Decodable { var rateLimit: GitHubRateLimit? }
+let rateLimitField = "rateLimit { cost remaining resetAt }"
+
+/// Turns GitHub's "API rate limit exceeded" into `GitHubError.rateLimited` with the reset time (read from the
+/// free REST endpoint) and remembers it so the following syncs wait. `text` nil means it is known to be one.
+func throwIfRateLimited(_ text: String?) throws {
+    if let text, !isRateLimitText(text) { return }
+    let reset = fetchGraphQLResetTime()
+    GitHubCostMeter.shared.recordExhausted(resetAt: reset)
+    throw GitHubError.rateLimited(resetAt: reset, exhausted: true)
 }
 
 private func runSearches(_ sizes: PageSizes) throws -> (viewer: String, items: [Item]) {
@@ -479,16 +565,25 @@ private func runSearches(_ sizes: PageSizes) throws -> (viewer: String, items: [
         var nodes: [SearchNode] = []
     }
     var searches = searchQueries.map { SearchProgress(alias: $0.alias, query: $0.query) }
-    var viewer: String?
+
+    // The viewer and how many results each search has, so each page asks for no more than that.
+    let counts = try runGraphQL(searchCountDocument(), as: SearchCountData.self, isUsable: { $0.viewer != nil })
+    let viewer = counts.viewer?.login
+    for index in searches.indices {
+        // A count that came back null (its error was already printed) is fetched with a full page.
+        let count = counts.count(for: searches[index].alias) ?? sizes.search
+        searches[index].issueCount = count
+        if count == 0 { searches[index].finished = true }
+    }
 
     // Each round asks only for the searches that still have pages.
     while searches.contains(where: { !$0.finished }) {
         let pending = searches.indices.filter { !searches[$0].finished }
-        let document = searchDocument(pending.map { (searches[$0].alias, searches[$0].query, searches[$0].cursor) },
-                                      includeViewer: viewer == nil, sizes: sizes)
-        let isFirst = viewer == nil
-        let data = try runGraphQL(document, as: SearchData.self, isUsable: { !isFirst || $0.viewer != nil })
-        if isFirst { viewer = data.viewer?.login }
+        let document = searchDocument(pending.map {
+            (searches[$0].alias, searches[$0].query, searches[$0].cursor,
+             searchPageFirst(issueCount: searches[$0].issueCount, fetched: searches[$0].nodes.count, pageSize: sizes.search))
+        }, sizes: sizes)
+        let data = try runGraphQL(document, as: SearchData.self)
         for index in pending {
             // A search that came back null (its error was already printed) stops here.
             guard let page = data.result(for: searches[index].alias) else { searches[index].finished = true; continue }
@@ -524,29 +619,29 @@ private func runSearches(_ sizes: PageSizes) throws -> (viewer: String, items: [
 
 /// Connections that are fetched as a single page; say so if that page was not the whole list.
 private func warnIfTruncated(_ node: SearchNode, ref: String) {
-    if node.reviewRequests?.hasNextPage == true {
-        warn("\(ref) has more than 100 pending review requests; only the first 100 are used")
-    }
     if node.assignees?.hasNextPage == true {
         warn("\(ref) has more than 20 assignees; only the first 20 are used")
     }
 }
 
-/// Follows the reviews, review threads and review-request events of a pull request to their last
-/// page, appending to the nodes already fetched so they stay oldest first.
+/// Follows the reviews, review threads, review-request events and pending review requests of a pull
+/// request to their last page, appending to the nodes already fetched so they stay oldest first.
 private func fetchRemainingPages(of node: inout SearchNode, ref: String, pageSize: Int) throws {
     guard node.__typename == "PullRequest" else { return }
     var reviewsCursor = node.reviews?.nextCursor()
     var threadsCursor = node.reviewThreads?.nextCursor()
     var timelineCursor = node.timelineItems?.nextCursor()
-    guard reviewsCursor != nil || threadsCursor != nil || timelineCursor != nil else { return }
+    var requestsCursor = node.reviewRequests?.nextCursor()
+    var more: Bool { reviewsCursor != nil || threadsCursor != nil || timelineCursor != nil || requestsCursor != nil }
+    guard more else { return }
     guard let id = node.id else {
         warn("\(ref) has more reviews, threads or review requests than were fetched, but no node id to fetch the rest")
         return
     }
 
-    while reviewsCursor != nil || threadsCursor != nil || timelineCursor != nil {
-        let document = pullRequestPagesDocument(id: id, reviews: reviewsCursor, threads: threadsCursor, timeline: timelineCursor, size: pageSize)
+    while more {
+        let document = pullRequestPagesDocument(id: id, reviews: reviewsCursor, threads: threadsCursor, timeline: timelineCursor,
+                                                requests: requestsCursor, size: pageSize)
         let data = try runGraphQL(document, as: PullRequestPagesData.self, isUsable: { $0.node != nil })
         guard let pages = data.node else { return }
         if let cursor = reviewsCursor {
@@ -557,6 +652,9 @@ private func fetchRemainingPages(of node: inout SearchNode, ref: String, pageSiz
         }
         if let cursor = timelineCursor {
             timelineCursor = node.timelineItems?.append(pages.timelineItems, after: cursor) ?? nil
+        }
+        if let cursor = requestsCursor {
+            requestsCursor = node.reviewRequests?.append(pages.reviewRequests, after: cursor) ?? nil
         }
     }
 }

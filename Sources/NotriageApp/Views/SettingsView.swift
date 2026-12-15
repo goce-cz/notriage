@@ -29,6 +29,14 @@ enum SettingsPane: String, CaseIterable, Identifiable {
     }
 }
 
+/// Which pane the settings window shows. Shared with the window controller, so "Configure" in the panel can open
+/// (or switch an open window to) the AI pane.
+@MainActor @Observable
+final class SettingsSelection {
+    var pane: SettingsPane?
+    init(_ pane: SettingsPane = .reviews) { self.pane = pane }
+}
+
 /// The settings window's content: a sidebar of panes, each a grouped Form. Native controls and system colours.
 struct SettingsView: View {
     static let windowSize = NSSize(width: 760, height: 560)
@@ -36,11 +44,13 @@ struct SettingsView: View {
 
     let controller: SettingsController
     var now: () -> Date = Date.init
-    @State var pane: SettingsPane? = .reviews
+    @Bindable var selection = SettingsSelection()
+
+    private var pane: SettingsPane? { selection.pane }
 
     var body: some View {
         NavigationSplitView {
-            List(SettingsPane.allCases, selection: $pane) { p in
+            List(SettingsPane.allCases, selection: $selection.pane) { p in
                 Label(p.title, systemImage: p.symbol).tag(p)
             }
             .navigationSplitViewColumnWidth(min: 190, ideal: 200, max: 240)
@@ -423,7 +433,14 @@ private struct AISection: View {
                 Text("Claude CLI").tag(Settings.AIProvider.claudeCLI)
                 Text("Codex CLI").tag(Settings.AIProvider.codexCLI)
             }
-            TextField("Model", text: model, prompt: Text("Tool default"))
+            LabeledContent {
+                ModelComboBox(text: model, choices: choices, placeholder: SettingsUI.defaultModelLabel)
+                    .frame(width: 180)
+                    .disabled(!enabled)
+            } label: {
+                Text("Model").foregroundStyle(enabled ? .primary : .tertiary)
+                Text("Leave empty to use the tool\u{2019}s default model.").foregroundStyle(enabled ? .secondary : .tertiary)
+            }
             ToggleRow("\u{201C}Start here\u{201D} summary", "A short overview at the top of the panel.", c.binding(\.ai.startHereSummary))
                 .disabled(!enabled)
             ToggleRow("Entry summaries", "A line about what happened, on each entry.", c.binding(\.ai.entrySummaries))
@@ -431,17 +448,22 @@ private struct AISection: View {
             ToggleRow("Set aside unimportant items", "Items that can wait move out of the way.", c.binding(\.ai.setAsideUnimportant))
                 .disabled(!enabled)
         } header: {
-            HeaderWithNote(title: "AI", note: "Summaries are not built yet. These settings are saved for when they are.")
+            HeaderWithNote(title: "AI", note: "Summaries come from the claude or codex command line tool on this Mac. "
+                           + "Install it and run it once in Terminal to sign in.")
         }
+        // Codex can list its models (`codex debug models`); loaded off the main thread, once per session.
+        .task(id: c.settings.ai.provider) { c.models.load(c.settings.ai.provider) }
     }
 
-    /// Empty means the tool's default (stored as no value). Saved a moment after typing stops.
+    /// Empty (or "Default") means the tool's default (stored as no value). Saved a moment after typing stops.
     private var model: Binding<String> {
         Binding(get: { c.settings.ai.model ?? "" },
                 set: { v in
-                    c.update(debounce: .milliseconds(600)) {
-                        $0.ai.model = v.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : v
-                    }
+                    c.update(debounce: .milliseconds(600)) { $0.ai.model = SettingsUI.storedModel(v, choices: choices) }
                 })
+    }
+
+    private var choices: [AIModelChoice] {
+        SettingsUI.modelChoices(for: c.settings.ai.provider, listed: c.models.listed(for: c.settings.ai.provider))
     }
 }

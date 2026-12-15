@@ -229,20 +229,55 @@ func isUnknownOptionError(_ e: Error) -> Bool {
 
 // MARK: - Models
 
-/// The models the CLI can list, or nil when it cannot. Neither CLI has a list command: `claude --help`
-/// (2.1.330) only documents `--model <alias or full name>` with the aliases fable, opus and sonnet, and
-/// `codex` takes `--model` without a listing command. Use `suggestedModels(for:)` for the picker.
-public func listModels(for provider: Settings.AIProvider) -> [String]? {
-    nil
+/// A model the CLI offers: the value passed to `--model`, and the name to show for it.
+public struct AIModelChoice: Equatable, Sendable {
+    public var value: String
+    public var name: String
+    public init(value: String, name: String) { self.value = value; self.name = name }
 }
 
-/// A short built-in list of sensible model names for the settings picker (nil model = the CLI's default).
-/// Claude: aliases the CLI resolves to the latest model of each family; haiku is the fast, cheap choice
-/// that suits triage. Codex: names from OpenAI's documentation at the time of writing (unverified).
+/// The models `codex debug models` (codex-cli 0.177) lists: `{"models":[{"slug":…,"display_name":…,"visibility":"list"|"hide",…}]}`.
+/// Only entries with visibility "list", in the order given; the name is the display name, else the slug. nil when the
+/// output is not that shape (so the caller falls back to free text).
+public func parseCodexModels(_ data: Data) -> [AIModelChoice]? {
+    guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+          let models = obj["models"] as? [[String: Any]] else { return nil }
+    var out: [AIModelChoice] = []
+    for m in models {
+        guard let slug = (m["slug"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !slug.isEmpty,
+              (m["visibility"] as? String) == "list", !out.contains(where: { $0.value == slug }) else { continue }
+        let display = (m["display_name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        out.append(AIModelChoice(value: slug, name: display.isEmpty ? slug : display))
+    }
+    return out
+}
+
+/// The models the CLI can list, or nil when it cannot. Blocking (up to `timeout`); call off the main thread.
+/// Codex: `codex debug models` (makes no model call), located like the engine locates it. Claude: nil; its CLI has
+/// no list command (`claude --help` 2.1.330 only documents `--model <alias or full name>`), see `suggestedModels`.
+/// nil too when the command is missing, fails, times out or prints something unreadable.
+public func listModels(for provider: Settings.AIProvider,
+                       environment: [String: String] = ProcessInfo.processInfo.environment,
+                       runner: AIProcessRunner = SystemProcessRunner(),
+                       locate: ((Settings.AIProvider) -> CLILocation)? = nil,
+                       timeout: TimeInterval = 5) -> [AIModelChoice]? {
+    guard provider == .codexCLI else { return nil }
+    let location = locate?(provider) ?? locateAICLI(provider, environment: environment)
+    guard let exe = location.path else { return nil }
+    let request = AIProcessRequest(executable: exe, arguments: ["debug", "models"], stdin: Data(),
+                                   workingDirectory: FileManager.default.temporaryDirectory,
+                                   environment: aiChildEnvironment(environment), timeout: timeout)
+    guard let result = try? runner.run(request), result.status == 0 else { return nil }
+    return parseCodexModels(result.stdout)
+}
+
+/// Built-in suggestions for the settings window's model box, after its "Default" entry (no `--model` flag); any
+/// other name can still be typed. Claude: the aliases `claude --help` (2.1.330) names for `--model` ("an alias for
+/// the latest model (e.g. 'fable', 'opus', or 'sonnet')"), each resolving to the latest model of its family.
+/// Codex: none built in; its list comes from `listModels(for: .codexCLI)`.
 public func suggestedModels(for provider: Settings.AIProvider) -> [String] {
     switch provider {
-    case .off: return []
-    case .claudeCLI: return ["haiku", "sonnet", "opus", "fable"]
-    case .codexCLI: return ["gpt-5-codex", "gpt-5", "gpt-5-mini"]
+    case .off, .codexCLI: return []
+    case .claudeCLI: return ["fable", "opus", "sonnet"]
     }
 }

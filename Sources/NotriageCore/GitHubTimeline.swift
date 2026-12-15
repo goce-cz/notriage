@@ -7,7 +7,11 @@ import Foundation
 // A pull request reads three connections:
 //   - timelineItems(last: 60) filtered to the event types we show (no reviews, see below),
 //   - reviews(last: 60) with each review's inline comments: replies in a review thread are stored
-//     as one-comment reviews that the timeline leaves out, so reviews come from here only,
+//     as one-comment reviews that the timeline leaves out, so reviews come from here only. GitHub
+//     prices a query by the nodes it could return, and the comments inside each review make this the
+//     expensive part, so each pull request asks for as many as the snapshot says it has (plus one for
+//     the viewer's pending review; `timelineReviewsFirstPage` when unknown) and a follow-up request
+//     reads older ones (up to 60 in all) only for the pull requests that turn out to have more,
 //   - the last commit's statusCheckRollup, for the derived CI event.
 // When a connection has older entries than were fetched, events older than the oldest fetched entry
 // are dropped, so the two connections cover the same stretch of time.
@@ -15,7 +19,9 @@ import Foundation
 /// Recent events of each item, oldest first, keyed by TimelineRef.key. An item that could not be
 /// read gets no key (and a warning on stderr). Throws only when gh cannot be run at all or every
 /// request failed.
-public func fetchTimelines(_ refs: [TimelineRef], viewer: String) throws -> [String: [TimelineEvent]] {
+///
+/// `reviewCounts` (by TimelineRef.key, see `timelineReviewCounts`) sizes each pull request's first page of reviews.
+public func fetchTimelines(_ refs: [TimelineRef], viewer: String, reviewCounts: [String: Int] = [:]) throws -> [String: [TimelineEvent]] {
     var unique: [TimelineRef] = []
     var seen: Set<String> = []
     for ref in refs where seen.insert(ref.key).inserted { unique.append(ref) }
@@ -31,7 +37,7 @@ public func fetchTimelines(_ refs: [TimelineRef], viewer: String) throws -> [Str
     for (index, batch) in batches.enumerated() {
         queue.addOperation {
             do {
-                collector.set(index, .success(try fetchTimelineBatch(batch, viewer: viewer)))
+                collector.set(index, .success(try fetchTimelineBatch(batch, viewer: viewer, reviewCounts: reviewCounts)))
             } catch {
                 collector.set(index, .failure(error))
             }
@@ -47,6 +53,7 @@ public func fetchTimelines(_ refs: [TimelineRef], viewer: String) throws -> [Str
             result.merge(events) { first, _ in first }
         case .failure(let error)?:
             if case GitHubError.ghNotRunnable = error { throw error }
+            if case GitHubError.rateLimited = error { throw error }
             failures.append(error)
             warn("could not read the timeline of \(batch.map(\.displayRef).joined(separator: ", ")): \(error)")
         case nil:
@@ -63,6 +70,8 @@ public func fetchTimelines(_ refs: [TimelineRef], viewer: String) throws -> [Str
 let timelineBatchSize = 10
 /// Timeline items and reviews read per item.
 let timelineWindow = 60
+/// Reviews read in the batch request; the rest of `timelineWindow` comes from a follow-up when there are more.
+let timelineReviewsFirstPage = 20
 /// Inline comments read per review.
 let reviewCommentsPerReview = 50
 /// Status contexts read for the derived CI event.
@@ -87,9 +96,17 @@ private extension TimelineRef {
 
 private let actorFields = "actor { login }"
 
+/// The last `last` reviews (before the cursor, if given) with their inline comments.
+private func reviewsConnection(last: Int, before cursor: String?) -> String {
+    let before = cursor.map { ", before: \(gqlString($0))" } ?? ""
+    return "reviews(last: \(last)\(before)) { pageInfo { hasPreviousPage startCursor } nodes { "
+        + "id url state body submittedAt createdAt author { login } "
+        + "comments(first: \(reviewCommentsPerReview)) { totalCount nodes { id url body createdAt author { login } } } } }"
+}
+
 private let timelineFragments = """
 fragment TimelinePR on PullRequest {
-  url
+  id url
   timelineItems(last: \(timelineWindow), itemTypes: [ISSUE_COMMENT, REVIEW_REQUESTED_EVENT, PULL_REQUEST_COMMIT, HEAD_REF_FORCE_PUSHED_EVENT, MERGED_EVENT, CLOSED_EVENT, REOPENED_EVENT, READY_FOR_REVIEW_EVENT]) {
     pageInfo { hasPreviousPage }
     nodes {
@@ -102,13 +119,6 @@ fragment TimelinePR on PullRequest {
       ... on ClosedEvent { id createdAt url \(actorFields) }
       ... on ReopenedEvent { id createdAt \(actorFields) }
       ... on ReadyForReviewEvent { id createdAt url \(actorFields) }
-    }
-  }
-  reviews(last: \(timelineWindow)) {
-    pageInfo { hasPreviousPage }
-    nodes {
-      id url state body submittedAt createdAt author { login }
-      comments(first: \(reviewCommentsPerReview)) { totalCount nodes { id url body createdAt author { login } } }
     }
   }
   commits(last: 1) {
@@ -131,12 +141,20 @@ fragment TimelineIssue on Issue {
 }
 """
 
-func timelineDocument(_ refs: [TimelineRef]) -> String {
-    var lines = ["query {"]
+/// Reviews to ask for in the batch: the known count plus one (a pending review of the viewer's is counted by
+/// `reviews(last:)` but not by the snapshot), within 1...timelineWindow.
+func reviewsFirstPage(knownCount: Int?) -> Int {
+    guard let knownCount else { return timelineReviewsFirstPage }
+    return min(max(knownCount + 1, 1), timelineWindow)
+}
+
+func timelineDocument(_ refs: [TimelineRef], reviewCounts: [String: Int] = [:]) -> String {
+    var lines = ["query {", "  \(rateLimitField)"]
     for (index, ref) in refs.enumerated() {
         let parts = ref.repo.split(separator: "/", maxSplits: 1).map(String.init)
         let owner = parts.first ?? "", name = parts.count > 1 ? parts[1] : ""
-        let field = ref.isPullRequest ? "pullRequest(number: \(ref.number)) { ...TimelinePR }" : "issue(number: \(ref.number)) { ...TimelineIssue }"
+        let reviews = reviewsConnection(last: reviewsFirstPage(knownCount: reviewCounts[ref.key]), before: nil)
+        let field = ref.isPullRequest ? "pullRequest(number: \(ref.number)) { ...TimelinePR \(reviews) }" : "issue(number: \(ref.number)) { ...TimelineIssue }"
         lines.append("  i\(index): repository(owner: \(gqlString(owner)), name: \(gqlString(name))) { \(field) }")
     }
     lines.append("}")
@@ -191,7 +209,7 @@ struct TLReview: Decodable {
     var comments: Comments?
 }
 
-struct TLBackwardPage: Decodable { var hasPreviousPage: Bool }
+struct TLBackwardPage: Decodable { var hasPreviousPage: Bool; var startCursor: String? }
 struct TLConnection<T: Decodable>: Decodable {
     var pageInfo: TLBackwardPage?
     var nodes: [T?]?
@@ -212,6 +230,7 @@ struct TLLastCommit: Decodable {
 }
 
 struct TLItem: Decodable {
+    var id: String?
     var url: String?
     var timelineItems: TLConnection<TLNode>?
     var reviews: TLConnection<TLReview>?
@@ -223,9 +242,11 @@ struct TLRepository: Decodable {
     var issue: TLItem?
 }
 
-private func fetchTimelineBatch(_ refs: [TimelineRef], viewer: String) throws -> [String: [TimelineEvent]] {
-    let data = try runGraphQL(timelineDocument(refs), as: [String: TLRepository?].self)
+private func fetchTimelineBatch(_ refs: [TimelineRef], viewer: String, reviewCounts: [String: Int]) throws -> [String: [TimelineEvent]] {
+    // The `rateLimit` key decodes as an empty TLRepository (all its fields are optional) and is never looked up.
+    let data = try runGraphQL(timelineDocument(refs, reviewCounts: reviewCounts), as: [String: TLRepository?].self)
     var result: [String: [TimelineEvent]] = [:]
+    var items: [(ref: TimelineRef, item: TLItem)] = []
     for (index, ref) in refs.enumerated() {
         guard let repository = data["i\(index)"] ?? nil else {
             warn("no timeline for \(ref.displayRef): repository not found or not readable")
@@ -235,9 +256,64 @@ private func fetchTimelineBatch(_ refs: [TimelineRef], viewer: String) throws ->
             warn("no timeline for \(ref.displayRef): \(ref.isPullRequest ? "pull request" : "issue") not found")
             continue
         }
+        items.append((ref, item))
+    }
+    try fetchOlderReviews(&items)
+    for (ref, item) in items {
         result[ref.key] = timelineEvents(item, ref: ref, viewer: viewer)
     }
     return result
+}
+
+/// How many older reviews to read for an item, or nil when its reviews are complete or already `timelineWindow` long.
+func olderReviewsWanted(_ item: TLItem) -> (id: String, cursor: String, count: Int)? {
+    guard let reviews = item.reviews, reviews.truncated, let cursor = reviews.pageInfo?.startCursor, let id = item.id else { return nil }
+    let have = reviews.nodes?.count ?? 0
+    guard have < timelineWindow else { return nil }
+    return (id, cursor, min(timelineWindow - have, 100))
+}
+
+/// Prepends an older page of reviews; the item is then truncated only if that page has older ones still.
+func prependReviews(_ older: TLConnection<TLReview>, to item: inout TLItem) {
+    guard var reviews = item.reviews else { return }
+    reviews.nodes = (older.nodes ?? []) + (reviews.nodes ?? [])
+    reviews.pageInfo = older.pageInfo
+    item.reviews = reviews
+}
+
+/// Reads the reviews before the first page for the pull requests that have more, in one request per round,
+/// until each has `timelineWindow` reviews or no older ones. A failed request leaves the items as they are
+/// (their older events are then cut off, as for any truncated connection).
+private func fetchOlderReviews(_ items: inout [(ref: TimelineRef, item: TLItem)]) throws {
+    struct Older: Decodable { var reviews: TLConnection<TLReview>? }
+    var previousCursors: [Int: String] = [:]
+    while true {
+        let wanted = items.indices.compactMap { index -> (Int, String, String, Int)? in
+            guard let w = olderReviewsWanted(items[index].item), previousCursors[index] != w.cursor else { return nil }
+            return (index, w.id, w.cursor, w.count)
+        }
+        guard !wanted.isEmpty else { return }
+        var lines = ["query {", "  \(rateLimitField)"]
+        for (index, id, cursor, count) in wanted {
+            lines.append("  r\(index): node(id: \(gqlString(id))) { ... on PullRequest { \(reviewsConnection(last: count, before: cursor)) } }")
+            previousCursors[index] = cursor
+        }
+        lines.append("}")
+        // As in the batch, the `rateLimit` key decodes as an empty Older and is never looked up.
+        let data: [String: Older?]
+        do {
+            data = try runGraphQL(lines.joined(separator: "\n"), as: [String: Older?].self)
+        } catch {
+            if case GitHubError.ghNotRunnable = error { throw error }
+            if case GitHubError.rateLimited = error { throw error }
+            warn("could not read older reviews of \(wanted.map { items[$0.0].ref.displayRef }.joined(separator: ", ")): \(error)")
+            return
+        }
+        for (index, _, _, _) in wanted {
+            guard let older = (data["r\(index)"] ?? nil)?.reviews else { continue }
+            prependReviews(older, to: &items[index].item)
+        }
+    }
 }
 
 // MARK: - Mapping

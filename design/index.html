@@ -245,7 +245,7 @@ th { font-weight: 600; color: var(--muted); font-size: 0.8rem; text-transform: u
   <h2>How it is built</h2>
   <div class="flow">
     <div><b>Sources</b><span>GitHub search and GraphQL, plus the notifications feed. Linear later.</span></div>
-    <div><b>Sync</b><span>Polls every 2 minutes, or less often if GitHub asks for it, and stores PRs, reviews and timeline events.</span></div>
+    <div><b>Sync</b><span>Polls every 5 minutes (adjustable in settings), or less often if GitHub asks for it, and stores PRs, reviews and timeline events.</span></div>
     <div><b>Store</b><span>Local SQLite. Also holds snoozes, done marks and "last looked" times.</span></div>
     <div><b>Rules</b><span>Pure functions that turn stored state into sections. Unit-tested.</span></div>
     <div><b>Panel</b><span>SwiftUI in a floating panel, opened by a global hotkey or the menu bar count.</span></div>

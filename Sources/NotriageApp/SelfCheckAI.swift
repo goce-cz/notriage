@@ -12,6 +12,7 @@ extension SelfCheck {
         aiStartHere()
         aiSetAside()
         aiToggles()
+        aiStrip()
     }
 
     /// A demo model with AI on whose generations are captured, not run.
@@ -103,7 +104,7 @@ extension SelfCheck {
         check(requests().count == 3, "an answer for an older load is ignored and the current data is asked for")
         // failure: one quiet line, the old insights stay, no retry before the next load
         m.receiveInsights(.failure(FailingInsightsSource.Failure(description: "claude exited with status 1\nstderr: details")), for: requests()[2])
-        check(m.aiError == "claude exited with status 1" && m.startHere.count == 3 && !m.aiBusy, "error: short reason, held insights kept")
+        check(m.aiError?.detail == "claude exited with status 1\nstderr: details" && m.aiError?.message == "Couldn\u{2019}t summarise: claude exited with status 1" && m.startHere.count == 3 && !m.aiBusy, "error: short reason, held insights kept")
         m.select("acme/api#902"); m.handle(.delete)
         check(requests().count == 3, "no retry after an error until the next sync")
         m.handle(.undo)
@@ -221,5 +222,65 @@ extension SelfCheck {
         off.startGeneration = { _, _ in started += 1 }
         off.apply(DemoData.panelData)
         check(started == 0 && off.currentRequest == nil, "provider off: a load asks nothing")
+    }
+
+    /// The strip above the tabs: setup line, "Summarising…", spinner by the mark, error with Retry/Configure, collapsed.
+    private static func aiStrip() {
+        // Provider off: the setup line, until dismissed (saved through editSettings).
+        let off = DemoData.makeModel()
+        off.apply(DemoData.panelData)
+        check(off.showsAISetupPrompt && !off.aiStripIsEmpty && !off.showsAIGenerating && off.aiError == nil, "provider off: the setup line")
+        var configured = 0
+        off.onConfigureAI = { configured += 1 }
+        off.configureAI()
+        check(configured == 1, "Configure opens the AI settings")
+        var edited: Settings?
+        off.editSettings = { mutate in var s = off.settings; mutate(&s); edited = s; off.updateSettings(s) }
+        off.dismissAISetupPrompt()
+        check(edited?.ai.setupPromptDismissed == true && !off.showsAISetupPrompt && off.aiStripIsEmpty, "Dismiss: saved, the strip collapses")
+        let inMemory = DemoData.makeModel()
+        inMemory.dismissAISetupPrompt()
+        check(inMemory.settings.ai.setupPromptDismissed && inMemory.aiStripIsEmpty, "Dismiss without an app: applied in memory")
+        var dismissed = Settings()
+        dismissed.ai.setupPromptDismissed = true
+        let d2 = DemoData.makeModel(settings: dismissed)
+        check(d2.aiStripIsEmpty && StartHereBlock.heightEstimate(d2) == 0, "dismissed: nothing, no height")
+        // On, first generation running: "Summarising…".
+        let (g, requests) = aiModel(answer: false)
+        check(g.showsAIGenerating && !g.showsAISpinnerByMark && !g.showsAISetupPrompt && !g.aiStripIsEmpty, "first generation: Summarising")
+        g.receiveInsights(.success(DemoData.insights), for: requests()[0])
+        check(!g.showsAIGenerating && !g.showsAISpinnerByMark && g.startHere.count == 3, "answered: the lines, no spinner")
+        // A newer generation with lines on screen: they stay, the spinner sits by the mark.
+        g.apply(DemoData.panelData)
+        check(g.aiBusy && g.showsAISpinnerByMark && !g.showsAIGenerating && g.startHere.count == 3, "newer generation: lines kept, spinner by the mark")
+        // It fails: error line under the lines, Retry forces.
+        g.receiveInsights(.failure(AIError.cliFailed(status: 1, message: "API Error: 529 overloaded")), for: requests()[1])
+        check(g.aiError?.message == "Couldn\u{2019}t summarise: the Claude CLI reported an error." && g.aiError?.fixInSettings == false
+              && (g.aiError?.detail ?? "").contains("529") && g.startHere.count == 3, "error: short message, full text kept, lines stay")
+        check(StartHereBlock.heightEstimate(g) == 4 * 28 + 22, "height: three lines and the error line")
+        g.retryInsights()
+        check(requests().count == 3 && g.lastStartForced && g.aiError == nil && g.aiBusy && g.showsAISpinnerByMark, "Retry: asks again, forced; spinner by the mark")
+        g.receiveInsights(.success(DemoData.insights), for: requests()[2])
+        check(!g.aiBusy && g.aiError == nil && !g.aiRetrying, "retry answered")
+        // No lines (Start here off) and a failure: the error line alone; Retry shows Summarising.
+        var noLines = DemoData.aiSettings
+        noLines.ai.startHereSummary = false
+        let (e, er) = aiModel(noLines, answer: false)
+        e.receiveInsights(.failure(AIError.notSignedIn(provider: .claudeCLI, message: "Invalid API key · Please run /login")), for: er()[0])
+        check(e.aiError?.message == "Couldn\u{2019}t summarise: the Claude CLI isn\u{2019}t signed in." && e.aiError?.fixInSettings == true
+              && !e.aiStripIsEmpty && !e.showsAIGenerating, "not signed in: Configure and Retry")
+        let notFound = AIFailure(AIError.cliNotFound(provider: .codexCLI, tried: ["/opt/homebrew/bin/codex"]), provider: .codexCLI)
+        check(notFound.fixInSettings && notFound.message.contains("Codex CLI wasn\u{2019}t found") && notFound.detail.contains("/opt/homebrew/bin/codex"),
+              "not found: Configure, the paths in the tooltip")
+        check(!AIFailure(AIError.timedOut(seconds: 120), provider: .claudeCLI).fixInSettings, "a timeout: Retry only")
+        e.retryInsights()
+        check(er().count == 2 && e.lastStartForced && e.showsAIGenerating, "Retry with no lines: Summarising")
+        e.receiveInsights(.success(DemoData.insights), for: er()[1])
+        check(e.aiStripIsEmpty && StartHereBlock.heightEstimate(e) == 0, "nothing to say: the strip collapses")
+        // A later sync with held insights but no lines runs quietly.
+        e.apply(DemoData.panelData)
+        check(e.aiBusy && e.aiStripIsEmpty, "a background update with no lines: no strip")
+        // A normal (unforced) start after a sync.
+        check(!e.lastStartForced, "a sync's generation is not forced")
     }
 }

@@ -34,6 +34,28 @@ extension SelfCheck {
         let back = SettingsStore(url: url).load()
         check(back.error == nil && back.settings == c.settings, "a fresh load reads back what was saved")
 
+        // "Dismiss" on the AI setup line: saved, read back; an older file without the key loads as not dismissed.
+        c.update { $0.ai.setupPromptDismissed = true }
+        check(SettingsStore(url: url).load().settings.ai.setupPromptDismissed, "the setup line's dismissal is saved")
+        let old = file("old.json")
+        try? Data("{ \"ai\": { \"provider\": \"off\" }, \"sync\": { \"intervalSeconds\": 120 } }\n".utf8).write(to: old)
+        let oldLoaded = SettingsStore(url: old).load()
+        check(oldLoaded.error == nil && !oldLoaded.settings.ai.setupPromptDismissed && oldLoaded.settings.sync.intervalSeconds == 120,
+              "an older file: not dismissed, its 2 min interval kept")
+        check(Settings().sync.intervalSeconds == 300 && SettingsUI.refreshLabel(Settings().sync.intervalSeconds) == "5 min", "default refresh: 5 min")
+
+        // The model box: Default first; Claude's aliases from its help; Codex's list from the CLI; names map to values.
+        check(SettingsUI.modelChoices(for: .claudeCLI).map(\.name) == ["Default", "fable", "opus", "sonnet"], "Claude model choices")
+        let listed = [AIModelChoice(value: "gpt-6-luna", name: "GPT-6-Luna")]
+        check(SettingsUI.modelChoices(for: .codexCLI).map(\.name) == ["Default"]
+              && SettingsUI.modelChoices(for: .codexCLI, listed: listed).map(\.value) == ["", "gpt-6-luna"], "Codex model choices")
+        let codexChoices = SettingsUI.modelChoices(for: .codexCLI, listed: listed)
+        check(SettingsUI.storedModel("GPT-6-Luna", choices: codexChoices) == "gpt-6-luna" && SettingsUI.storedModel("Default") == nil
+              && SettingsUI.storedModel("  ") == nil && SettingsUI.storedModel(" my-model ") == "my-model", "model box values")
+        let lists = ModelLists(codex: listed)
+        lists.load(.codexCLI)
+        check(lists.listed(for: .codexCLI) == listed && lists.listed(for: .claudeCLI) == nil && !lists.isLoading, "a held Codex list is not loaded again")
+
         // An invalid file: defaults and the notice; nothing written until "Replace with defaults" and a change after it.
         let badURL = file("bad.json")
         let bad = Data("{ \"rules\": { \"hideOthersDrafts\": \"yes\" } }\n".utf8)
@@ -46,9 +68,9 @@ extension SelfCheck {
         check(b.settings.rules.showTeamMentions == false && contents(badURL) == bad, "changes apply in memory but the invalid file is not written")
         b.replaceWithDefaults()
         check(b.loadError == nil && !b.isSavingBlocked && b.settings == Settings() && contents(badURL) == bad, "replace: defaults, still not written")
-        b.update { $0.sync.intervalSeconds = 300 }
+        b.update { $0.sync.intervalSeconds = 600 }
         let replaced = SettingsStore(url: badURL).load()
-        check(replaced.error == nil && replaced.settings.sync.intervalSeconds == 300, "the first change after replacing writes a valid file")
+        check(replaced.error == nil && replaced.settings.sync.intervalSeconds == 600, "the first change after replacing writes a valid file")
         let syntax = file("syntax.json")
         try? Data("{ \"rules\": ".utf8).write(to: syntax)
         check((SettingsController(store: SettingsStore(url: syntax)).loadError ?? "").contains("not valid JSON"), "malformed JSON is reported as such")

@@ -32,23 +32,21 @@ final class RulesBox: @unchecked Sendable {
 /// (which moves on the viewer's own comments too), show, and then hide again at the next sync once its timeline is
 /// there; fetching every triaged entry's timeline avoids that flicker. Only an entry whose timeline could not be read
 /// (a failed batch) falls back.
+///
+/// Timelines are kept between syncs (`TimelineCache`) and read again only for entries that are new or changed, so a
+/// sync where nothing moved costs the snapshot alone. `fetchSnapshot` refuses to sync while the GraphQL allowance is
+/// nearly used up; the error says when the next sync will run.
 struct LiveDataSource: PanelDataSource {
     var rules = RulesBox(Settings.Rules())
+    var timelineCache = TimelineCache()
 
     func load() throws -> PanelData {
         let snapshot = try fetchSnapshot()
         let shown = Set(triage(snapshot, settings: rules.rules).values.flatMap { $0.map(\.key) })
-        var refs: [TimelineRef] = []
-        var seen = Set<String>()
-        for item in snapshot.items where shown.contains(item.key) && seen.insert(item.key).inserted {
-            refs.append(TimelineRef(repo: item.repo, number: item.number, isPullRequest: item.isPullRequest))
+        let requests = timelineRequests(for: snapshot, shown: shown)
+        let timelines = try timelineCache.timelines(for: requests, viewer: snapshot.viewer) {
+            try fetchTimelines($0, viewer: snapshot.viewer, reviewCounts: timelineReviewCounts(snapshot))
         }
-        for m in snapshot.mentions {
-            let key = itemKey(repo: m.repo, number: m.number)
-            guard shown.contains(key), seen.insert(key).inserted else { continue }
-            refs.append(TimelineRef(repo: m.repo, number: m.number, isPullRequest: m.url.contains("/pull/")))
-        }
-        let timelines = refs.isEmpty ? [:] : try fetchTimelines(refs, viewer: snapshot.viewer)
         return PanelData(snapshot: snapshot, timelines: timelines)
     }
 }

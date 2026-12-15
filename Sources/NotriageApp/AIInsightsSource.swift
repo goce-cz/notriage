@@ -5,17 +5,21 @@ import NotriageCore
 protocol InsightsSource: Sendable {
     /// Blocking; called off the main thread.
     func insights(for input: AIInput) throws -> AIInsights
+    /// The same, but `force` skips the engine's memory of a recent failure ("Retry" in the panel).
+    func insights(for input: AIInput, force: Bool) throws -> AIInsights
     /// Insights already known for this input (no model call), to show at once. Cheap; may be called on the main thread.
     func cached(for input: AIInput) -> AIInsights?
 }
 
 extension InsightsSource {
     func cached(for input: AIInput) -> AIInsights? { nil }
+    func insights(for input: AIInput, force: Bool) throws -> AIInsights { try insights(for: input) }
 }
 
 /// The engine in NotriageCore (`generateInsights`), which runs the configured CLI and caches by input.
 struct LiveInsightsSource: InsightsSource {
     func insights(for input: AIInput) throws -> AIInsights { try generateInsights(input) }
+    func insights(for input: AIInput, force: Bool) throws -> AIInsights { try AIEngine.shared.generate(input, force: force) }
     func cached(for input: AIInput) -> AIInsights? { cachedInsights(for: input) }
 }
 
@@ -33,9 +37,11 @@ struct UncachedInsightsSource: InsightsSource {
 
 /// Fails every time; for the self check and the `--ai-error` render.
 struct FailingInsightsSource: InsightsSource {
-    var message = "claude exited with status 1"
+    var error: Error
+    init(message: String = "claude exited with status 1") { error = Failure(description: message) }
+    init(error: Error) { self.error = error }
     struct Failure: Error, CustomStringConvertible { var description: String }
-    func insights(for input: AIInput) throws -> AIInsights { throw Failure(description: message) }
+    func insights(for input: AIInput) throws -> AIInsights { throw error }
 }
 
 /// "Return to tab" on a set-aside entry overrules the model for that entry until it is next marked done.
@@ -106,6 +112,42 @@ struct SetAsideEntry: Equatable {
     var entry: Entry
     var reason: String
     var key: String { entry.key }
+}
+
+/// A failed generation as the panel shows it: one short sentence, the full text for the tooltip, and whether the fix
+/// is in the settings window (the CLI is missing or not signed in), which adds a "Configure" button.
+struct AIFailure: Equatable {
+    var message: String
+    var detail: String
+    var fixInSettings: Bool
+
+    init(message: String, detail: String, fixInSettings: Bool = false) {
+        self.message = message; self.detail = detail; self.fixInSettings = fixInSettings
+    }
+
+    /// `provider` names the tool for errors that do not carry it.
+    init(_ error: Error, provider: Settings.AIProvider) {
+        let detail = String(describing: error)
+        func tool(_ p: Settings.AIProvider) -> String { p == .codexCLI ? "Codex CLI" : "Claude CLI" }
+        guard let e = error as? AIError else {
+            self.init(message: "Couldn\u{2019}t summarise: \(shortReason(error, limit: 90))", detail: detail)
+            return
+        }
+        switch e {
+        case .cliNotFound(let p, _):
+            self.init(message: "Couldn\u{2019}t summarise: the \(tool(p)) wasn\u{2019}t found.", detail: detail, fixInSettings: true)
+        case .notSignedIn(let p, _):
+            self.init(message: "Couldn\u{2019}t summarise: the \(tool(p)) isn\u{2019}t signed in.", detail: detail, fixInSettings: true)
+        case .launchFailed:
+            self.init(message: "Couldn\u{2019}t summarise: the \(tool(provider)) didn\u{2019}t start.", detail: detail)
+        case .cliFailed:
+            self.init(message: "Couldn\u{2019}t summarise: the \(tool(provider)) reported an error.", detail: detail)
+        case .timedOut:
+            self.init(message: "Couldn\u{2019}t summarise: the \(tool(provider)) took too long.", detail: detail)
+        case .unparsableOutput:
+            self.init(message: "Couldn\u{2019}t summarise: the answer wasn\u{2019}t readable.", detail: detail)
+        }
+    }
 }
 
 /// "claude: rate limited (429)…" from an error, one line, short enough for the quiet line.

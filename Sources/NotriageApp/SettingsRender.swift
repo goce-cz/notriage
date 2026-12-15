@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 import NotriageCore
 
-/// `--render-settings <file.png> [--section <name>] [--dark|--light] [--window] [--load-error] [--changed] [--settings <path>]`
+/// `--render-settings <file.png> [--section <name>] [--dark|--light] [--window] [--load-error] [--changed] [--codex] [--settings <path>]`
 ///
 /// Draws settings panes offscreen to PNGs (2x), with in-memory settings (no file is read or written) and the demo clock
 /// (today 13:10), so the look can be checked without a screen. The real views are drawn: each pane's grouped Form is
@@ -44,8 +44,16 @@ enum SettingsRenderer {
             settings.timeline.ownActivity = .hidden
         }
         // --settings <path>: read that file (never written: rendering changes nothing), to show the path line or its notice.
+        // --codex: the Codex provider, with a fixed model list (as `codex debug models` gives it) and one picked.
+        if args.contains("--codex") {
+            settings.ai.provider = .codexCLI
+            settings.ai.model = "gpt-6-luna"
+        }
         let controller = value("--settings").map { SettingsController(store: SettingsStore(url: URL(fileURLWithPath: $0))) }
             ?? SettingsController(inMemory: settings)
+        // Renders never run a CLI: a fixed Codex list.
+        controller.models = ModelLists(codex: [AIModelChoice(value: "gpt-6.3-astra", name: "GPT-6.3-Astra"),
+                                               AIModelChoice(value: "gpt-6-luna", name: "GPT-6-Luna")])
         if args.contains("--load-error") {
             controller.simulateLoadError("rules.hideOthersDrafts should be true or false")
         }
@@ -67,7 +75,7 @@ enum SettingsRenderer {
             let path = value("--section") != nil ? out : (out as NSString).deletingPathExtension + "-\(pane.rawValue).png"
             let png: Data?
             if args.contains("--window") {
-                png = capture(SettingsView(controller: controller, now: now, pane: pane), size: SettingsView.windowSize, dark: dark, crop: false)
+                png = capture(SettingsView(controller: controller, now: now, selection: SettingsSelection(pane)), size: SettingsView.windowSize, dark: dark, crop: false)
             } else {
                 png = capture(SettingsPaneView(pane: pane, controller: controller, now: now), size: NSSize(width: paneWidth, height: 1400),
                               dark: dark, crop: true)

@@ -142,7 +142,7 @@ public struct Settings: Codable, Equatable, Sendable {
     public struct Sync: Codable, Equatable, Sendable {
         public static let allowedSeconds: ClosedRange<Int> = 30...3600
         /// As stored; use `clampedIntervalSeconds` when scheduling.
-        public var intervalSeconds = 120
+        public var intervalSeconds = 300
 
         public init() {}
 
@@ -192,7 +192,7 @@ public struct Settings: Codable, Equatable, Sendable {
         }
     }
 
-    // MARK: AI (not used yet; the three features apply only when provider != .off)
+    // MARK: AI (the three features apply only when provider != .off)
 
     public enum AIProvider: String, Codable, CaseIterable, Sendable {
         case off, claudeCLI, codexCLI
@@ -205,6 +205,8 @@ public struct Settings: Codable, Equatable, Sendable {
         public var startHereSummary = true
         public var entrySummaries = true
         public var setAsideUnimportant = true
+        /// The panel's "Turn on AI summaries…" line (shown while the provider is off) was dismissed for good.
+        public var setupPromptDismissed = false
 
         public init() {}
 
@@ -218,6 +220,7 @@ public struct Settings: Codable, Equatable, Sendable {
             startHereSummary = try c.value(.startHereSummary, d.startHereSummary)
             entrySummaries = try c.value(.entrySummaries, d.entrySummaries)
             setAsideUnimportant = try c.value(.setAsideUnimportant, d.setAsideUnimportant)
+            setupPromptDismissed = try c.value(.setupPromptDismissed, d.setupPromptDismissed)
         }
     }
 }
