@@ -20,8 +20,7 @@ enum Renderer {
             // Real data and the saved state (read only: rendering writes nothing).
             do {
                 let store = try SQLiteStore(path: SQLiteStore.defaultPath())
-                model = PanelModel(source: LiveDataSource(), store: store, hide: { applyState($0, snapshot: $1, states: $2, now: $3) },
-                                   options: { snoozeOptions(now: $0) })
+                model = PanelModel(source: LiveDataSource(), store: store, hide: liveHide)
                 model.apply(try LiveDataSource().load())
             } catch {
                 FileHandle.standardError.write(Data("live load failed: \(error)\n".utf8))
@@ -95,9 +94,9 @@ enum Renderer {
 
 extension DemoData {
     /// Demo mode: in-memory state seeded with the demo's earlier dones, the local hide rule and option list, a fixed clock.
-    @MainActor static func makeModel() -> PanelModel {
+    @MainActor static func makeModel(settings: Settings = Settings()) -> PanelModel {
         let store = InMemoryStore()
         for s in states { try? store.put(s) }
-        return PanelModel(source: DemoDataSource(), store: store, hide: demoHide, options: { demoSnoozeOptions(now: $0) }, clock: { now })
+        return PanelModel(source: DemoDataSource(), store: store, hide: demoHide, settings: settings, clock: { now })
     }
 }

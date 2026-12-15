@@ -1,0 +1,436 @@
+import SwiftUI
+import NotriageCore
+
+/// The panes of the settings window, in sidebar order.
+enum SettingsPane: String, CaseIterable, Identifiable {
+    case reviews, prs, assigned, snooze, general, ai
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .reviews: return "Reviews"
+        case .prs: return "Your PRs"
+        case .assigned: return "Assigned & Mentions"
+        case .snooze: return "Snooze & Done"
+        case .general: return "General"
+        case .ai: return "AI"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .reviews: return "eye"
+        case .prs: return "arrow.triangle.pull"
+        case .assigned: return "at"
+        case .snooze: return "moon.zzz"
+        case .general: return "gearshape"
+        case .ai: return "sparkles"
+        }
+    }
+}
+
+/// The settings window's content: a sidebar of panes, each a grouped Form. Native controls and system colours.
+struct SettingsView: View {
+    static let windowSize = NSSize(width: 760, height: 560)
+    static let minSize = NSSize(width: 640, height: 420)
+
+    let controller: SettingsController
+    var now: () -> Date = Date.init
+    @State var pane: SettingsPane? = .reviews
+
+    var body: some View {
+        NavigationSplitView {
+            List(SettingsPane.allCases, selection: $pane) { p in
+                Label(p.title, systemImage: p.symbol).tag(p)
+            }
+            .navigationSplitViewColumnWidth(min: 190, ideal: 200, max: 240)
+            .toolbar(removing: .sidebarToggle)
+        } detail: {
+            SettingsPaneView(pane: pane ?? .reviews, controller: controller, now: now)
+        }
+    }
+}
+
+/// One pane as a grouped Form. Separate from the window so it can be rendered on its own (`--render-settings`).
+struct SettingsPaneView: View {
+    let pane: SettingsPane
+    let controller: SettingsController
+    var now: () -> Date = Date.init
+
+    var body: some View {
+        Form {
+            SettingsNotice(controller: controller)
+            switch pane {
+            case .reviews: ReviewsSection(c: controller)
+            case .prs: YourPRsSection(c: controller)
+            case .assigned:
+                AssignedSection(c: controller)
+                MentionsSection(c: controller)
+            case .snooze:
+                SnoozeSection(c: controller, now: now)
+                WakeSection(c: controller)
+                DoneSection(c: controller)
+            case .general: GeneralSection(c: controller)
+            case .ai: AISection(c: controller)
+            }
+        }
+        .formStyle(.grouped)
+    }
+}
+
+// MARK: - Helpers
+
+extension SettingsController {
+    /// A binding to one setting; setting it applies and saves (after `debounce`).
+    func binding<T: Equatable>(_ path: WritableKeyPath<Settings, T>, debounce: Duration = .zero) -> Binding<T> {
+        Binding(get: { self.settings[keyPath: path] },
+                set: { value in self.update(debounce: debounce) { $0[keyPath: path] = value } })
+    }
+}
+
+/// A switch with its label and a one-line description under it.
+private struct ToggleRow: View {
+    let title: String
+    let detail: String
+    let isOn: Binding<Bool>
+    @Environment(\.isEnabled) private var isEnabled
+
+    init(_ title: String, _ detail: String, _ isOn: Binding<Bool>) {
+        self.title = title; self.detail = detail; self.isOn = isOn
+    }
+
+    var body: some View {
+        Toggle(isOn: isOn) {
+            // A grouped Form dims the switch of a disabled row but not its label; dim the label too.
+            Text(title).foregroundStyle(isEnabled ? .primary : .tertiary)
+            Text(detail).foregroundStyle(isEnabled ? .secondary : .tertiary)
+        }
+    }
+}
+
+/// A section header with a quiet note under it.
+private struct HeaderWithNote: View {
+    let title: String
+    let note: String
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(title)
+            Text(note).font(.callout).fontWeight(.regular).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+// MARK: - Notice
+
+/// The file could not be read (or a save failed): shown at the top of every pane.
+private struct SettingsNotice: View {
+    let controller: SettingsController
+
+    var body: some View {
+        if let error = controller.loadError {
+            Section {
+                VStack(alignment: .leading, spacing: 10) {
+                    Label {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("\(controller.fileURL?.lastPathComponent ?? "settings.json") could not be read: \(error). Using defaults.")
+                                .fixedSize(horizontal: false, vertical: true)
+                            Text("Changes are not saved until you replace the file.")
+                                .font(.callout).foregroundStyle(.secondary)
+                        }
+                    } icon: {
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.yellow)
+                    }
+                    HStack {
+                        Spacer()
+                        Button("Reveal in Finder") { controller.revealInFinder() }
+                        Button("Replace with defaults") { controller.replaceWithDefaults() }
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+        } else if let error = controller.saveError {
+            Section {
+                Label {
+                    Text(error).fixedSize(horizontal: false, vertical: true)
+                } icon: {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.yellow)
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Sections
+
+private struct ReviewsSection: View {
+    let c: SettingsController
+    var body: some View {
+        Section("Reviews") {
+            ToggleRow("Hide other people's drafts", "Drafts by others never appear in Asked of you, Team or Assigned.",
+                      c.binding(\.rules.hideOthersDrafts))
+            ToggleRow("Hide team requests once picked up", "A team review request disappears after a teammate reviews it.",
+                      c.binding(\.rules.teamHideWhenPickedUp))
+            ToggleRow("Count comments as picking up", "A teammate's comment-only review counts as taking the request.",
+                      c.binding(\.rules.teamCommentCountsAsPickedUp))
+                .disabled(!SettingsUI.commentCountsEnabled(c.settings.rules))
+        }
+    }
+}
+
+private struct YourPRsSection: View {
+    let c: SettingsController
+    var body: some View {
+        Section {
+            ToggleRow("Show changes requested", "A reviewer asked for changes.", c.binding(\.rules.mineShowChangesRequested))
+            ToggleRow("Show failing CI", "Checks on the pull request are failing.", c.binding(\.rules.mineShowFailingCI))
+            ToggleRow("Show open threads", "Review threads are waiting for your reply.", c.binding(\.rules.mineShowOpenThreads))
+            ToggleRow("Show ready to merge", "Approved, mergeable and green.", c.binding(\.rules.mineShowReadyToMerge))
+            ToggleRow("Only when auto-merge is off", "Skip \u{201C}ready to merge\u{201D} when GitHub will merge it for you.",
+                      c.binding(\.rules.mineReadyOnlyWithoutAutoMerge))
+                .disabled(!SettingsUI.readyOnlyWithoutAutoMergeEnabled(c.settings.rules))
+            ToggleRow("Include your drafts", "Your draft pull requests can appear in Your PRs.", c.binding(\.rules.mineIncludeDrafts))
+        } header: {
+            HeaderWithNote(title: "Your PRs",
+                           note: "The first reason that applies is shown; switching one off lets the next one show.")
+        }
+    }
+}
+
+private struct AssignedSection: View {
+    let c: SettingsController
+    var body: some View {
+        Section("Assigned") {
+            ToggleRow("Assigned issues", "Issues assigned to you appear in Assigned.", c.binding(\.rules.assignedIncludeIssues))
+            ToggleRow("Assigned pull requests", "Other people's pull requests assigned to you appear in Assigned.",
+                      c.binding(\.rules.assignedIncludePullRequests))
+        }
+    }
+}
+
+private struct MentionsSection: View {
+    let c: SettingsController
+    var body: some View {
+        Section("Mentions") {
+            ToggleRow("Team mentions", "Mentions of one of your teams appear in Mentions.", c.binding(\.rules.showTeamMentions))
+            ToggleRow("Direct mentions in drafts", "Mentions of you on draft pull requests appear in Mentions.",
+                      c.binding(\.rules.showDirectMentionsInDrafts))
+        }
+    }
+}
+
+private struct SnoozeSection: View {
+    let c: SettingsController
+    let now: () -> Date
+
+    var body: some View {
+        let snooze = c.settings.snooze
+        Section {
+            ForEach(Array(snooze.presets.enumerated()), id: \.offset) { i, _ in
+                PresetRow(c: c, index: i, now: now)
+            }
+            .onMove { from, to in c.update { $0.snooze.presets.move(fromOffsets: from, toOffset: to) } }
+            HStack {
+                Button {
+                    c.update { $0.snooze.presets.append(SettingsUI.newPreset(after: $0.snooze.presets)) }
+                } label: {
+                    Label("Add Option", systemImage: "plus")
+                }
+                Spacer()
+                Button("Restore defaults") { c.update { $0.snooze.presets = SnoozePreset.defaults } }
+                    .disabled(snooze.presets == SnoozePreset.defaults)
+            }
+        } header: {
+            HeaderWithNote(title: "Snooze options",
+                           note: "The panel offers these in time order and skips times that have passed.")
+        }
+        Section {
+            ToggleRow("Count working days only", "+1 on a Friday is Monday. Off: calendar days, so +1 on a Friday is Saturday.",
+                      c.binding(\.snooze.workingDaysOnly))
+        }
+    }
+}
+
+/// One snooze preset: day offset, time of day, what it gives right now, and move / remove buttons.
+private struct PresetRow: View {
+    let c: SettingsController
+    let index: Int
+    let now: () -> Date
+
+    private var presets: [SnoozePreset] { c.settings.snooze.presets }
+
+    var body: some View {
+        let p = presets.indices.contains(index) ? presets[index] : SnoozePreset(dayOffset: 0, hour: 9)
+        HStack(spacing: 8) {
+            // Label and stepper separately: a labelled Stepper in a Form row spreads over the whole row.
+            Text(SettingsUI.dayOffsetLabel(p.dayOffset, workingDays: c.settings.snooze.workingDaysOnly))
+                .monospacedDigit()
+                .frame(width: 124, alignment: .leading)
+            Stepper("Days", value: day, in: 0...SettingsUI.maxDayOffset)
+                .labelsHidden()
+                .fixedSize()
+            Text("at").foregroundStyle(.secondary)
+            DatePicker("Time", selection: time, displayedComponents: .hourAndMinute)
+                .labelsHidden()
+                .datePickerStyle(.field)
+                .environment(\.locale, Locale(identifier: "en_GB"))   // 24-hour, like the labels
+                .fixedSize()
+            Spacer(minLength: 12)
+            // Redrawn every minute, so "Today 16:00" turns into "passed for today" while the window is open.
+            SwiftUI.TimelineView(.everyMinute) { _ in
+                let previews = SettingsUI.presetPreviews(c.settings.snooze, now: now())
+                Text(previews.indices.contains(index) ? previews[index] : "")
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .help("What this option offers right now")
+            }
+            HStack(spacing: 2) {
+                Button { move(by: -1) } label: { Image(systemName: "chevron.up") }
+                    .disabled(index == 0)
+                    .help("Move up")
+                Button { move(by: 1) } label: { Image(systemName: "chevron.down") }
+                    .disabled(index >= presets.count - 1)
+                    .help("Move down")
+                Button { remove() } label: { Image(systemName: "minus.circle") }
+                    .disabled(!SettingsUI.canRemovePreset(count: presets.count))
+                    .help("Remove")
+            }
+            .buttonStyle(.borderless)
+            .padding(.leading, 4)
+        }
+    }
+
+    private var day: Binding<Int> {
+        Binding(get: { presets.indices.contains(index) ? presets[index].dayOffset : 0 },
+                set: { v in c.update { s in if s.snooze.presets.indices.contains(index) { s.snooze.presets[index].dayOffset = v } } })
+    }
+
+    /// Hour and minute as a Date on a fixed day, for the time field.
+    private var time: Binding<Date> {
+        let cal = Calendar.current
+        let base = cal.startOfDay(for: Date(timeIntervalSinceReferenceDate: 0))
+        return Binding(
+            get: {
+                let p = presets.indices.contains(index) ? presets[index] : SnoozePreset(dayOffset: 0, hour: 9)
+                return cal.date(bySettingHour: p.hour, minute: p.minute, second: 0, of: base) ?? base
+            },
+            set: { d in
+                let parts = cal.dateComponents([.hour, .minute], from: d)
+                c.update { s in
+                    guard s.snooze.presets.indices.contains(index) else { return }
+                    s.snooze.presets[index].hour = parts.hour ?? 9
+                    s.snooze.presets[index].minute = parts.minute ?? 0
+                }
+            })
+    }
+
+    private func move(by delta: Int) {
+        c.update { s in
+            let to = index + delta
+            guard s.snooze.presets.indices.contains(index), s.snooze.presets.indices.contains(to) else { return }
+            s.snooze.presets.swapAt(index, to)
+        }
+    }
+
+    private func remove() {
+        c.update { s in
+            guard SettingsUI.canRemovePreset(count: s.snooze.presets.count), s.snooze.presets.indices.contains(index) else { return }
+            s.snooze.presets.remove(at: index)
+        }
+    }
+}
+
+private struct WakeSection: View {
+    let c: SettingsController
+    var body: some View {
+        Section("Wake a snoozed entry early when") {
+            ToggleRow("Your review is requested", "Someone requests your review after you snoozed.", c.binding(\.wake.onReviewRequest))
+            ToggleRow("You're mentioned", "Someone mentions you by name after you snoozed.", c.binding(\.wake.onDirectMention))
+            ToggleRow("Your CI fails", "Checks on your own pull request turn red after you snoozed.", c.binding(\.wake.onOwnCIFailure))
+        }
+    }
+}
+
+private struct DoneSection: View {
+    let c: SettingsController
+    var body: some View {
+        Section("Done") {
+            ToggleRow("Bring back on new activity", "A done entry returns when something new happens. Off: hidden until undone.",
+                      c.binding(\.done.reappearOnNewActivity))
+        }
+    }
+}
+
+private struct GeneralSection: View {
+    let c: SettingsController
+    var body: some View {
+        let current = c.settings.sync.intervalSeconds
+        Section("General") {
+            Picker(selection: c.binding(\.sync.intervalSeconds)) {
+                ForEach(SettingsUI.refreshOptions(current: current), id: \.seconds) { o in
+                    Text(o.label).tag(o.seconds)
+                }
+            } label: {
+                Text("Refresh every")
+                Text("How often GitHub is asked for news.")
+            }
+            ToggleRow("Show banners", "Not available yet.", c.binding(\.notifications.bannersEnabled))
+            LabeledContent {
+                Text(HotKeyConfig.display).monospaced().foregroundStyle(.secondary)
+            } label: {
+                Text("Global shortcut")
+                Text("Opens and closes the panel. It cannot be changed yet.")
+            }
+        }
+        Section {
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                if let url = c.fileURL {
+                    Text(url.path(percentEncoded: false))
+                        .font(.callout).foregroundStyle(.secondary)
+                        .lineLimit(1).truncationMode(.middle)
+                        .textSelection(.enabled)
+                        .help(url.path(percentEncoded: false))
+                    Spacer(minLength: 8)
+                    Button("Reveal in Finder") { c.revealInFinder() }
+                } else {
+                    Text("Demo mode: settings are kept in memory and not saved.")
+                        .font(.callout).foregroundStyle(.secondary)
+                    Spacer()
+                }
+            }
+        }
+    }
+}
+
+private struct AISection: View {
+    let c: SettingsController
+    var body: some View {
+        let enabled = SettingsUI.aiFeaturesEnabled(c.settings.ai)
+        Section {
+            Picker("Provider", selection: c.binding(\.ai.provider)) {
+                Text("Off").tag(Settings.AIProvider.off)
+                Text("Claude CLI").tag(Settings.AIProvider.claudeCLI)
+                Text("Codex CLI").tag(Settings.AIProvider.codexCLI)
+            }
+            TextField("Model", text: model, prompt: Text("Tool default"))
+            ToggleRow("\u{201C}Start here\u{201D} summary", "A short overview at the top of the panel.", c.binding(\.ai.startHereSummary))
+                .disabled(!enabled)
+            ToggleRow("Entry summaries", "A line about what happened, on each entry.", c.binding(\.ai.entrySummaries))
+                .disabled(!enabled)
+            ToggleRow("Set aside unimportant items", "Items that can wait move out of the way.", c.binding(\.ai.setAsideUnimportant))
+                .disabled(!enabled)
+        } header: {
+            HeaderWithNote(title: "AI", note: "Summaries are not built yet. These settings are saved for when they are.")
+        }
+    }
+
+    /// Empty means the tool's default (stored as no value). Saved a moment after typing stops.
+    private var model: Binding<String> {
+        Binding(get: { c.settings.ai.model ?? "" },
+                set: { v in
+                    c.update(debounce: .milliseconds(600)) {
+                        $0.ai.model = v.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : v
+                    }
+                })
+    }
+}

@@ -43,29 +43,3 @@ func inSentence(_ label: String) -> String {
     }
     return label
 }
-
-/// Demo-only stand-in for snoozeOptions (which is implemented by another part of the project):
-/// working days from today at the preset time, labelled like the mock. Presets already past are left out.
-func demoSnoozeOptions(now: Date, calendar: Calendar = .current) -> [SnoozeOption] {
-    let f = DateFormatter()
-    f.locale = Locale(identifier: "en_US_POSIX")
-    f.dateFormat = "EEE"
-    var out: [SnoozeOption] = []
-    for preset in SnoozePreset.defaults {
-        var day = calendar.startOfDay(for: now)
-        var left = preset.dayOffset
-        while left > 0 {
-            guard let next = calendar.date(byAdding: .day, value: 1, to: day) else { break }
-            day = next
-            if !calendar.isDateInWeekend(day) { left -= 1 }
-        }
-        guard let until = calendar.date(bySettingHour: preset.hour, minute: preset.minute, second: 0, of: day), until > now else { continue }
-        let time = String(format: "%d:%02d", preset.hour, preset.minute)
-        let name: String
-        if calendar.isDate(until, inSameDayAs: now) { name = "Today" }
-        else if let tomorrow = calendar.date(byAdding: .day, value: 1, to: now), calendar.isDate(until, inSameDayAs: tomorrow) { name = "Tomorrow" }
-        else { name = f.string(from: until) }
-        out.append(SnoozeOption(label: "\(name) \(time)", until: until))
-    }
-    return out
-}

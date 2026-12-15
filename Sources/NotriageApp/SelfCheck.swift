@@ -5,12 +5,15 @@ import NotriageCore
 @MainActor
 enum SelfCheck {
     private static var failures = 0
-    private static func check(_ ok: Bool, _ what: String, line: Int = #line) {
+    private static var checks = 0
+    static func check(_ ok: Bool, _ what: String, line: Int = #line) {
+        checks += 1
         if !ok { failures += 1; print("FAIL (line \(line)): \(what)") }
     }
 
     static func run() -> Bool {
         failures = 0
+        checks = 0
         keyMapping()
         reducer()
         model()
@@ -21,7 +24,8 @@ enum SelfCheck {
         gestureModel()
         timelines()
         syncing()
-        print(failures == 0 ? "selfcheck: all passed" : "selfcheck: \(failures) failed")
+        settingsChecks()
+        print(failures == 0 ? "selfcheck: all \(checks) passed" : "selfcheck: \(failures) failed")
         return failures == 0
     }
 
@@ -424,7 +428,7 @@ enum SelfCheck {
         try? store.put(ItemState(key: "t/r#2", doneAt: t(45)))
         try? store.put(ItemState(key: "t/r#3", doneAt: t(50)))
         try? store.put(ItemState(key: "t/r#4", doneAt: t(85), lastSeenAt: DemoData.now))
-        let m = PanelModel(source: DemoDataSource(), store: store, hide: demoHide, options: { demoSnoozeOptions(now: $0) }, clock: { DemoData.now })
+        let m = PanelModel(source: DemoDataSource(), store: store, hide: demoHide, clock: { DemoData.now })
         m.apply(PanelData(snapshot: snap, timelines: tl))
         m.panelDidOpen()
         func entry(_ n: Int) -> Entry? { TriageTab.allCases.flatMap { m.entries($0) }.first { $0.key == "t/r#\(n)" } }
@@ -484,7 +488,7 @@ enum SelfCheck {
         // short history, never done: everything, nothing hidden
         let short = Item(repo: "t/r", number: 9, title: "S", url: "https://github.com/t/r/pull/9", author: "x", updatedAt: t(1),
                          requestedUsers: [DemoData.viewer], reviewRequests: [ReviewRequest(user: DemoData.viewer, at: t(5))])
-        let m2 = PanelModel(source: DemoDataSource(), store: InMemoryStore(), hide: demoHide, options: { demoSnoozeOptions(now: $0) }, clock: { DemoData.now })
+        let m2 = PanelModel(source: DemoDataSource(), store: InMemoryStore(), hide: demoHide, clock: { DemoData.now })
         m2.apply(PanelData(snapshot: Snapshot(viewer: DemoData.viewer, items: [short], mentions: [], teamMembers: [:], fetchedAt: DemoData.now),
                            timelines: ["t/r#9": evs("s", [60, 50, 40, 30, 20, 10])]))
         m2.panelDidOpen()

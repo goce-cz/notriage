@@ -3,6 +3,8 @@ import NotriageCore
 
 /// NotriageCore.Tab clashes with SwiftUI.Tab, so the app always uses this name.
 typealias TriageTab = NotriageCore.Tab
+/// NotriageCore.Settings clashes with SwiftUI.Settings (the scene); this module-level name wins in every file.
+typealias Settings = NotriageCore.Settings
 
 /// The --p-* colour tokens of the design mock, for light and dark.
 struct Palette {

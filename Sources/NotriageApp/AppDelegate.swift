@@ -33,13 +33,15 @@ final class FloatingPanel: NSPanel {
     }
 }
 
-/// Menu bar item, panel, hotkey and refresh timer.
+/// Menu bar item, panel, settings window, hotkey and refresh timer.
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
-    static let refreshInterval: TimeInterval = 120
-
     let model: PanelModel
+    let settings: SettingsController
     private let isDemo: Bool
+    private let rules: RulesBox
+    private lazy var settingsWindow = SettingsWindowController(controller: settings)
+    private var timerInterval: Int?
     private var statusItem: NSStatusItem?
     private let panel = FloatingPanel()
     private var hotKey: HotKey?
@@ -50,10 +52,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var swipe = SwipeTracker()
     private var swipeKey: String?
 
-    init(demo: Bool) {
+    /// `settingsURL` is ignored in demo mode, which keeps its settings in memory.
+    init(demo: Bool, settingsURL: URL) {
         isDemo = demo
+        settings = SettingsController.forLaunch(demo: demo, url: settingsURL)
+        rules = RulesBox(settings.settings.rules)
         if demo {
-            model = DemoData.makeModel()
+            model = DemoData.makeModel(settings: settings.settings)
         } else {
             let store: StateStore
             var storeError: String?
@@ -61,11 +66,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 store = InMemoryStore()
                 storeError = "Could not open the state file, snoozes will not be kept: \(error)"
             }
-            model = PanelModel(source: LiveDataSource(), store: store,
-                               hide: { applyState($0, snapshot: $1, states: $2, now: $3) },
-                               options: { snoozeOptions(now: $0) }, storeError: storeError)
+            model = PanelModel(source: LiveDataSource(rules: rules), store: store, hide: liveHide,
+                               settings: settings.settings, storeError: storeError)
         }
         super.init()
+        settings.onChange = { [weak self] old, new in self?.settingsChanged(from: old, to: new) }
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -81,12 +86,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         model.onCountChange = { [weak self] n in self?.updateStatus(count: n) }
         hotKey = HotKey { [weak self] in self?.togglePanel() }
         if hotKey == nil { NSLog("Notriage: could not register the hotkey \(HotKeyConfig.display)") }
+        if let error = settings.loadError { NSLog("Notriage: settings.json could not be read: %@. Using defaults.", error) }
         model.refresh()
-        if !isDemo {
-            timer = Timer.scheduledTimer(withTimeInterval: Self.refreshInterval, repeats: true) { [weak self] _ in
-                MainActor.assumeIsolated { self?.model.refresh() }
-            }
+        scheduleRefreshTimer()
+    }
+
+    func applicationWillTerminate(_ notification: Notification) { settings.flush() }
+
+    // MARK: - Settings
+
+    /// Every change applies at once: tabs recomputed from the data in memory, the timer rescheduled.
+    private func settingsChanged(from old: Settings, to new: Settings) {
+        rules.rules = new.rules
+        let appeared = model.updateSettings(new)
+        // An entry shown only since this change may have no timeline yet: fetch in the background (live only).
+        if !isDemo, !model.keysWithoutTimeline(appeared).isEmpty { model.refresh() }
+        if old.sync.clampedIntervalSeconds != new.sync.clampedIntervalSeconds { scheduleRefreshTimer() }
+    }
+
+    /// The refresh timer at `settings.sync.clampedIntervalSeconds` (demo mode has none).
+    private func scheduleRefreshTimer() {
+        guard !isDemo else { return }
+        let seconds = settings.settings.sync.clampedIntervalSeconds
+        guard seconds != timerInterval || timer == nil else { return }
+        timer?.invalidate()
+        timerInterval = seconds
+        timer = Timer.scheduledTimer(withTimeInterval: TimeInterval(seconds), repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.model.refresh() }
         }
+        timer?.tolerance = min(10, TimeInterval(seconds) / 10)
+    }
+
+    @objc func openSettings() {
+        closePanel()
+        settingsWindow.show()
     }
 
     // MARK: - Menu bar item
@@ -136,6 +169,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         allDone.target = self
         allDone.isEnabled = model.totalCount > 0
         menu.addItem(allDone)
+        menu.addItem(.separator())
+        let prefs = NSMenuItem(title: "Settings…", action: #selector(openSettings), keyEquivalent: ",")
+        prefs.target = self
+        menu.addItem(prefs)
         menu.addItem(.separator())
         let quit = NSMenuItem(title: "Quit Notriage", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         menu.addItem(quit)
@@ -261,6 +298,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             escCancelledDragAt = nil
         }
         let flags = event.modifierFlags
+        if flags.contains(.command), !flags.contains(.shift), !flags.contains(.option), !flags.contains(.control),
+           event.charactersIgnoringModifiers == "," {
+            openSettings()
+            return true
+        }
         guard let action = KeyAction.from(keyCode: event.keyCode, characters: event.charactersIgnoringModifiers,
                                           command: flags.contains(.command), control: flags.contains(.control),
                                           option: flags.contains(.option), shift: flags.contains(.shift)) else {

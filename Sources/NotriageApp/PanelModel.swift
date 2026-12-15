@@ -77,16 +77,20 @@ final class PanelModel {
     @ObservationIgnored private let store: StateStore
     @ObservationIgnored private let source: PanelDataSource
     @ObservationIgnored private let hide: HideFunction
-    @ObservationIgnored private let makeOptions: (Date) -> [SnoozeOption]
+    @ObservationIgnored private let makeOptions: (Date, Settings.Snooze) -> [SnoozeOption]
+    /// The current settings: rules for triage, wake and done for hiding, the snooze presets.
+    private(set) var settings: Settings
     @ObservationIgnored let clock: () -> Date
     /// Set by the app: open a URL, close the panel, update the menu bar count.
     @ObservationIgnored var onOpenURL: (String) -> Void = { _ in }
     @ObservationIgnored var onClose: () -> Void = {}
     @ObservationIgnored var onCountChange: (Int) -> Void = { _ in }
 
-    init(source: PanelDataSource, store: StateStore, hide: @escaping HideFunction, options: @escaping (Date) -> [SnoozeOption],
-         clock: @escaping () -> Date = Date.init, storeError: String? = nil) {
+    init(source: PanelDataSource, store: StateStore, hide: @escaping HideFunction,
+         options: @escaping (Date, Settings.Snooze) -> [SnoozeOption] = { snoozeOptions($1, now: $0) },
+         settings: Settings = Settings(), clock: @escaping () -> Date = Date.init, storeError: String? = nil) {
         self.source = source
+        self.settings = settings
         self.store = store
         self.hide = hide
         self.makeOptions = options
@@ -249,16 +253,42 @@ final class PanelModel {
 
     private func recompute() {
         guard let data else { visible = [:]; return }
-        visible = hide(triage(data.snapshot), data.snapshot, states, clock())
+        visible = hide(triage(data.snapshot, settings: settings.rules), data.snapshot, states, clock(), settings)
         ui = KeyReducer.normalized(ui, navContext)
         onCountChange(totalCount)
+    }
+
+    // MARK: - Settings
+
+    /// Takes new settings and recomputes the tabs from the data in memory (no refetch). A changed snooze list
+    /// takes effect at once: an open panel gets the new options and a card mid-snooze goes back to rest.
+    /// Returns the keys that became visible, so the caller can fetch timelines it does not have yet.
+    @discardableResult
+    func updateSettings(_ new: Settings) -> Set<String> {
+        guard new != settings else { return [] }
+        let before = Set(visible.values.flatMap { $0.map(\.key) })
+        let snoozeChanged = new.snooze != settings.snooze
+        settings = new
+        if snoozeChanged {
+            if isOpen { options = makeOptions(clock(), settings.snooze) }
+            ui.slide = 0
+            drag = nil
+        }
+        recompute()
+        return Set(visible.values.flatMap { $0.map(\.key) }).subtracting(before)
+    }
+
+    /// Visible keys with no timeline in the loaded data (shown since the last load, e.g. after a rule changed).
+    func keysWithoutTimeline(_ keys: Set<String>) -> Set<String> {
+        guard let data else { return [] }
+        return keys.filter { data.timelines[$0] == nil }
     }
 
     // MARK: - Panel lifecycle
 
     func panelDidOpen() {
         isOpen = true
-        options = makeOptions(clock())
+        options = makeOptions(clock(), settings.snooze)
         if entries(ui.tab).isEmpty, let first = TriageTab.allCases.first(where: { !entries($0).isEmpty }) { ui.tab = first }
         ui = KeyReducer.normalized(ui, navContext)
         ui.slide = 0
@@ -283,7 +313,7 @@ final class PanelModel {
             cancelDrag()
             if key == .escape { return }
         }
-        if key == .right && ui.slide == 0 { options = makeOptions(clock()) }
+        if key == .right && ui.slide == 0 { options = makeOptions(clock(), settings.snooze) }
         let before = KeyReducer.normalized(ui, navContext)
         let (next, effect) = KeyReducer.reduce(ui, key, navContext)
         ui = next
@@ -321,7 +351,7 @@ final class PanelModel {
     func dragBegan(_ key: String) {
         guard entries(ui.tab).contains(where: { $0.key == key }) else { return }
         select(key)
-        if ui.slide == 0 { options = makeOptions(clock()) }
+        if ui.slide == 0 { options = makeOptions(clock(), settings.snooze) }
         drag = Drag(key: key, base: SlideAxis.offset(forSlide: ui.slide))
     }
 
