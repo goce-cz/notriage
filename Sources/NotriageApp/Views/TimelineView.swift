@@ -14,7 +14,7 @@ struct TimelineView: View {
     private var timeWidth: CGFloat {
         let font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular)
         let widths = (timeline.above + timeline.rows).compactMap { row -> CGFloat? in
-            guard case .event(let e) = row else { return nil }
+            guard let e = row.events.last else { return nil }
             return (format.clock(e.at) as NSString).size(withAttributes: [.font: font]).width
         }
         return ceil(widths.max() ?? 0) + 1
@@ -45,9 +45,13 @@ struct TimelineView: View {
                 let isLast = i == list.count - 1
                 switch row {
                 case .event(let e) where e.kind == .comment:
-                    CommentRow(event: e, time: format.clock(e.at), timeWidth: width, isLast: isLast).opacity(dimmed ? 0.5 : 1)
+                    CommentRow(event: e, time: format.clock(e.at), timeWidth: width, isLast: isLast, isOwn: isOwn(e, viewer: timeline.viewer))
+                        .opacity(dimmed ? 0.5 : 1)
                 case .event(let e):
-                    EventRow(event: e, time: format.clock(e.at), timeWidth: width, isLast: isLast).opacity(dimmed ? 0.5 : 1)
+                    EventRow(event: e, time: format.clock(e.at), timeWidth: width, isLast: isLast, isOwn: isOwn(e, viewer: timeline.viewer))
+                        .opacity(dimmed ? 0.5 : 1)
+                case .own(let line):
+                    OwnRow(line: line, time: format.clock(line.last.at), timeWidth: width, isLast: isLast).opacity(dimmed ? 0.5 : 1)
                 case .earlier(_, let label):
                     EarlierRow(label: label, isLast: isLast).onTapGesture(perform: onToggleEarlier)
                 }
@@ -98,6 +102,8 @@ struct EventRow: View {
     let time: String
     let timeWidth: CGFloat
     let isLast: Bool
+    /// The viewer's own event: worded "You".
+    var isOwn = false
     @Environment(\.palette) private var p
 
     var body: some View {
@@ -115,7 +121,7 @@ struct EventRow: View {
         .fixedSize(horizontal: false, vertical: true)
     }
 
-    private var actor: Text { Text(event.actor).fontWeight(.medium).foregroundColor(p.t1) }
+    private var actor: Text { Text(isOwn ? "You" : event.actor).fontWeight(.medium).foregroundColor(p.t1) }
     private var hasActor: Bool { !event.actor.isEmpty && event.actor != "ghost" }
     private func code(_ s: String) -> Text { Text(s).font(.system(size: 12, design: .monospaced)) }
 
@@ -149,13 +155,15 @@ struct CommentRow: View {
     let time: String
     let timeWidth: CGFloat
     let isLast: Bool
+    /// The viewer's own comment: "You commented".
+    var isOwn = false
     @Environment(\.palette) private var p
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
             Node(isLast: isLast) { Avatar(login: event.actor) }
             VStack(alignment: .leading, spacing: 0) {
-                Text("\(Text(event.actor).fontWeight(.medium).foregroundColor(p.t1)) commented")
+                Text("\(Text(isOwn ? "You" : event.actor).fontWeight(.medium).foregroundColor(p.t1)) commented")
                     .font(.system(size: 13)).foregroundStyle(p.t2)
                     .padding(.top, 2).padding(.bottom, 5)
                 Bubble(text: event.body ?? "")
@@ -165,6 +173,33 @@ struct CommentRow: View {
             TimeLabel(text: time, width: timeWidth)
         }
         .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// The viewer's own events as one quiet line ("You commented · 3"): a small hollow dot on the rail instead of an
+/// avatar or icon, smaller secondary text, no bubble. The time is that of the last event.
+struct OwnRow: View {
+    let line: OwnLine
+    let time: String
+    let timeWidth: CGFloat
+    let isLast: Bool
+    @Environment(\.palette) private var p
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Node(isLast: isLast) {
+                Circle().strokeBorder(p.grey.opacity(0.9), lineWidth: 1).frame(width: 7, height: 7)
+                    .frame(width: 22, height: 16)
+            }
+            Text(line.text).font(.system(size: 12)).foregroundStyle(p.t2.opacity(0.72)).lineLimit(1)
+                .padding(.top, 1)
+                .padding(.bottom, isLast ? 0 : 8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Text(time).font(.system(size: 11)).monospacedDigit().foregroundStyle(p.t2.opacity(0.72)).lineLimit(1).fixedSize()
+                .frame(minWidth: timeWidth, alignment: .trailing).padding(.top, 1.5)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .help(line.events.count > 1 ? "\(line.events.count) of your own events" : "Your own event")
     }
 }
 

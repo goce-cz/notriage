@@ -76,7 +76,10 @@ private func snoozeLabel(_ until: Date, today: Date, calendar: Calendar, hour: I
 /// Removes entries that are snoozed or done. Pure. Every Tab stays present as a key; order is preserved.
 ///
 /// An entry is hidden when either holds:
-/// - done: `doneAt != nil` and `entry.updatedAt <= doneAt` (nothing new since it was marked done);
+/// - done: `doneAt != nil` and nothing new by someone else since it was marked done (`doneStillHides`):
+///   with a timeline for the entry in `timelines`, no event after `doneAt` by anyone but the viewer (the viewer's own
+///   comments, pushes and reviews do not bring it back; bots and the derived CI events do); with no timeline for the
+///   entry (or `timelines == nil`), `entry.updatedAt <= doneAt`;
 /// - snoozed: `snoozedUntil > now` and none of the wake rules fired:
 ///   a. a ReviewRequest event for the viewer (case-insensitive) with `at > snoozedAt`;
 ///   b. a direct mention with the same key and `updatedAt > snoozedAt`;
@@ -85,7 +88,7 @@ private func snoozeLabel(_ until: Date, today: Date, calendar: Calendar, hour: I
 /// `settings.wake` switches each wake rule off individually; with `settings.done.reappearOnNewActivity == false`
 /// a done entry stays hidden whatever its `updatedAt`. Defaults reproduce the behaviour above.
 public func applyState(_ tabs: [Tab: [Entry]], snapshot: Snapshot, states: [String: ItemState], now: Date,
-                       settings: Settings = .init()) -> [Tab: [Entry]] {
+                       settings: Settings = .init(), timelines: [String: [TimelineEvent]]? = nil) -> [Tab: [Entry]] {
     var itemsByKey: [String: Item] = [:]
     for item in snapshot.items where itemsByKey[item.key] == nil { itemsByKey[item.key] = item }
     let viewer = snapshot.viewer.lowercased()
@@ -94,14 +97,24 @@ public func applyState(_ tabs: [Tab: [Entry]], snapshot: Snapshot, states: [Stri
     for tab in Tab.allCases {
         result[tab] = (tabs[tab] ?? []).filter { entry in
             guard let s = states[entry.key] else { return true }
-            return !isHidden(entry, state: s, item: itemsByKey[entry.key], snapshot: snapshot, viewer: viewer, now: now, settings: settings)
+            return !isHidden(entry, state: s, item: itemsByKey[entry.key], snapshot: snapshot, viewer: viewer, now: now, settings: settings,
+                             timeline: timelines?[entry.key])
         }
     }
     return result
 }
 
-private func isHidden(_ entry: Entry, state s: ItemState, item: Item?, snapshot: Snapshot, viewer: String, now: Date, settings: Settings) -> Bool {
-    if let doneAt = s.doneAt, entry.updatedAt <= doneAt || !settings.done.reappearOnNewActivity { return true }
+/// Whether a done mark still hides the entry (see `applyState`). `timeline` is the entry's fetched timeline, nil when
+/// there is none; then GitHub's `updatedAt` decides, which also moves on the viewer's own activity.
+public func doneStillHides(_ entry: Entry, doneAt: Date, timeline: [TimelineEvent]?, viewer: String, settings: Settings.Done) -> Bool {
+    guard settings.reappearOnNewActivity else { return true }
+    if let timeline { return !hasOthersActivity(timeline, after: doneAt, viewer: viewer) }
+    return entry.updatedAt <= doneAt
+}
+
+private func isHidden(_ entry: Entry, state s: ItemState, item: Item?, snapshot: Snapshot, viewer: String, now: Date, settings: Settings,
+                      timeline: [TimelineEvent]?) -> Bool {
+    if let doneAt = s.doneAt, doneStillHides(entry, doneAt: doneAt, timeline: timeline, viewer: viewer, settings: settings.done) { return true }
     if let until = s.snoozedUntil, until > now {
         return !woken(entry, state: s, item: item, snapshot: snapshot, viewer: viewer, wake: settings.wake)
     }

@@ -16,7 +16,7 @@ public struct AIPrompt: Sendable, Equatable {
     public var visibleKeys: [String]
     /// Stacks among the visible entries, as keys bottom first (only stacks with 2+ visible entries).
     public var stackKeys: [[String]]
-    /// Entries with more than `longThreadEvents` events in what is shown: the only ones that may get a summary.
+    /// Entries with more than `longThreadEvents` events by others than the viewer in what is shown: the only ones that may get a summary.
     public var longThreadKeys: Set<String>
     /// Entries that may never be set aside (see `protectedFromSetAside`).
     public var protectedKeys: Set<String>
@@ -36,7 +36,7 @@ let aiPromptFormatVersion = 2
 let aiRecentEvents = 15
 /// Events shown at most since the entry was marked done.
 let aiMaxEventsSinceDone = 25
-/// A thread with more shown events than this may get a one-sentence summary.
+/// A thread with more shown events by others than the viewer than this may get a one-sentence summary.
 let aiLongThreadEvents = 8
 /// Comment bodies are cut to this many characters (bots: a third).
 let aiBodyCharacters = 300
@@ -107,7 +107,8 @@ private func buildAIPrompt(_ input: AIInput, features: AIPrompt.Features, recent
             shown = Array(all.suffix(recent))
             header = all.count > shown.count ? "events (last \(shown.count) of \(all.count)):" : "events:"
         }
-        if shown.count > aiLongThreadEvents { longKeys.insert(e.key) }
+        // The viewer's own events (shown as "you") do not make a thread long; only other people's do.
+        if shown.filter({ !isOwn($0, viewer: viewer) }).count > aiLongThreadEvents { longKeys.insert(e.key) }
         if protectedFromSetAside(e, item: item, shown: shown, viewer: viewer) { protected.insert(e.key) }
 
         var lines: [String] = []

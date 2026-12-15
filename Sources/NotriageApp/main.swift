@@ -12,11 +12,14 @@ import AppKit
 //   NotriageApp --render-settings <file.png> [--section name] [--dark|--light] [--window] [--load-error] [--changed]
 //                            draw the settings window's panes to PNGs and exit (see SettingsRender.swift)
 //   NotriageApp --selfcheck  run the key handling, state and settings checks and exit
+//   NotriageApp --notification-status   print what the system allows for banners (asks nothing) and exit;
+//                            only meaningful from the bundle: build/Notriage.app/Contents/MacOS/Notriage
 
 let arguments = CommandLine.arguments
 
 MainActor.assumeIsolated {
     if arguments.contains("--selfcheck") { exit(SelfCheck.run() ? 0 : 1) }
+    if arguments.contains("--notification-status") { exit(NotificationProbe.run()) }
     if arguments.contains("--render-settings") { exit(SettingsRenderer.run(arguments)) }
     if arguments.contains("--render") { exit(Renderer.run(arguments)) }
 

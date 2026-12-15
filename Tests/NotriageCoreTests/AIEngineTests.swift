@@ -63,7 +63,8 @@ func busyItems() -> [Item] {
 func busyInput(settings: Settings.AI = aiSettings(), timelines extra: [String: [TimelineEvent]] = [:], states: [String: ItemState] = [:]) -> AIInput {
     let snapshot = Snapshot(viewer: me, items: busyItems(), mentions: [mention(60, updated: 60)], teamMembers: ["acme/core": [me, "mkral"]], fetchedAt: t(100))
     var timelines: [String: [TimelineEvent]] = [
-        "acme/app#20": (0..<10).map { ev("c20-\($0)", .comment, $0 % 2 == 0 ? "mkral" : me, Double($0), "point \($0)") },
+        // 12 events: 9 by mkral, 3 by the viewer (every fourth), so it is long by other people's events alone.
+        "acme/app#20": (0..<12).map { ev("c20-\($0)", .comment, $0 % 4 == 3 ? me : "mkral", Double($0), "point \($0)") },
         "acme/app#40": [ev("ci40", .ciFailed, "CI", 39), ev("bot40", .comment, "codecov[bot]", 39.5, "Coverage decreased")],
         "acme/app#60": [ev("c60", .comment, "anna", 59, "@jirist can you check the migration?")],
     ]
@@ -97,7 +98,7 @@ func engine(_ runner: AIProcessRunner, cache: AICache? = nil, now: @escaping @Se
         #expect(p.payload.contains("stack=1 position=2/3"))
         #expect(p.payload.contains("checks=failure"))
         #expect(p.payload.contains("@codecov[bot] (bot) commented"))
-        #expect(p.payload.contains("you commented: \"point 1\""))
+        #expect(p.payload.contains("you commented: \"point 3\"") && !p.payload.contains("@jirist commented"))
         let open = try #require(p.payload.range(of: "\n<<<DATA\n")), close = try #require(p.payload.range(of: "\nDATA>>>\n"))
         #expect(open.upperBound < close.lowerBound)
         // Every entry sits inside DATA.
@@ -112,6 +113,19 @@ func engine(_ runner: AIProcessRunner, cache: AICache? = nil, now: @escaping @Se
         #expect(p.payload.contains("[acme/app#20] tab=direct tone=review updated=") && p.payload.contains("long=yes"))
         let off = try #require(buildAIPrompt(busyInput(settings: aiSettings(summaries: false))))
         #expect(!off.payload.contains("long=yes"))
+    }
+
+    @Test func ownEventsDoNotMakeAThreadLong() throws {
+        // 20 events, only 8 by someone else: not long. One more by someone else: long.
+        let mostlyMine = (0..<20).map { ev("m\($0)", .comment, $0 < 12 ? me.uppercased() : "anna", Double($0), "n\($0)") }
+        let p = try #require(buildAIPrompt(busyInput(timelines: ["acme/app#50": Array(mostlyMine.suffix(15))])))
+        #expect(!p.longThreadKeys.contains("acme/app#50"))
+        #expect(p.payload.contains("you commented: \"n11\""))
+        let more = Array(mostlyMine.suffix(14)) + [ev("m20", .comment, "anna", 20, "n20")]
+        let q = try #require(buildAIPrompt(busyInput(timelines: ["acme/app#50": more])))
+        #expect(q.longThreadKeys.contains("acme/app#50"))
+        // Deterministic: the same input gives the same key.
+        #expect(try #require(buildAIPrompt(busyInput(timelines: ["acme/app#50": Array(mostlyMine.suffix(15))]))).cacheKey == p.cacheKey)
     }
 
     @Test func onlyRecentEventsAndEventsSinceDone() throws {

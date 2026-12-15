@@ -186,6 +186,10 @@ enum SettingsUI {
     static func readyOnlyWithoutAutoMergeEnabled(_ r: Settings.Rules) -> Bool { r.mineShowReadyToMerge }
     /// The three AI features need a provider.
     static func aiFeaturesEnabled(_ ai: Settings.AI) -> Bool { ai.isEnabled }
+    /// "Show my own activity", in menu order.
+    static let ownActivityChoices: [(value: Settings.OwnActivity, label: String)] = [
+        (.collapsed, "As one line"), (.full, "In full"), (.hidden, "Hidden"),
+    ]
     /// The snooze list may not become empty.
     static func canRemovePreset(count: Int) -> Bool { count > 1 }
     static let maxDayOffset = 30

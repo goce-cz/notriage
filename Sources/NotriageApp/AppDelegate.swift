@@ -51,6 +51,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var contentHeight: CGFloat = 300
     private var swipe = SwipeTracker()
     private var swipeKey: String?
+    /// Banners for new review requests and direct mentions (never in demo mode; inert without an app bundle).
+    let notifier: Notifier
+    /// The notification centre, when running from the app bundle (live mode only).
+    private let bannerCenter: LiveBannerCenter?
+    /// One line about banners for the settings window: "Off", "On", "Not allowed: …", "Not available: …".
+    var notificationStatus: String { notifier.status }
+    /// Called when `notificationStatus` may have changed.
+    var onNotificationStatusChange: (String) -> Void = { _ in }
 
     /// `settingsURL` is ignored in demo mode, which keeps its settings in memory.
     init(demo: Bool, settingsURL: URL) {
@@ -71,8 +79,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                                settings: settings.settings, storeError: storeError,
                                insights: LiveInsightsSource(), overrules: overrules)
         }
+        bannerCenter = demo ? nil : LiveBannerCenter.make()
+        notifier = Notifier(center: bannerCenter, enabled: settings.settings.notifications.bannersEnabled, demo: demo)
         super.init()
         settings.onChange = { [weak self] old, new in self?.settingsChanged(from: old, to: new) }
+        // Set before launch finishes, so a click on a banner that launched the app is delivered.
+        bannerCenter?.onClick = { [weak self] key, tab in self?.notifier.clicked(key: key, tab: tab) }
+        notifier.onOpen = { [weak self] key, tab in self?.showEntry(key, tab: tab) }
+        notifier.onStatusChange = { [weak self] status in self?.onNotificationStatusChange(status) }
+        if !demo { model.onLoaded = { [weak self] data, shown in self?.notifier.loaded(data, shown: shown) } }
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -104,6 +119,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // An entry shown only since this change may have no timeline yet: fetch in the background (live only).
         if !isDemo, !model.keysWithoutTimeline(appeared).isEmpty { model.refresh() }
         if old.sync.clampedIntervalSeconds != new.sync.clampedIntervalSeconds { scheduleRefreshTimer() }
+        if old.notifications.bannersEnabled != new.notifications.bannersEnabled { notifier.setEnabled(new.notifications.bannersEnabled) }
     }
 
     /// The refresh timer at `settings.sync.clampedIntervalSeconds` (demo mode has none).
@@ -320,6 +336,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // A click on the menu bar item right after the panel closed itself (because of that click) must not reopen it.
         if Date().timeIntervalSince(lastClosed) < 0.3 { return }
         openPanel()
+    }
+
+    /// A click on a banner: the panel opens on that entry (or on `tab` for the count banner).
+    func showEntry(_ key: String?, tab: TriageTab) {
+        if !panel.isVisible { openPanel() }
+        model.focusEntry(key, tab: tab)
     }
 
     private func openPanel() {

@@ -6,11 +6,71 @@ import NotriageCore
 /// One row of an entry's timeline as shown.
 enum TimelineRow: Identifiable {
     case event(TimelineEvent)
+    /// The viewer's own consecutive events of one kind as one quiet line ("You commented · 3"); own activity "As one line".
+    case own(OwnLine)
     case earlier(count: Int, label: String)
     var id: String {
         switch self {
         case .event(let e): return e.id
+        case .own(let line): return line.id
         case .earlier(let n, let label): return "earlier \(n) \(label)"
+        }
+    }
+    /// The events the row stands for (none for the "earlier" row itself).
+    var events: [TimelineEvent] {
+        switch self {
+        case .event(let e): return [e]
+        case .own(let line): return line.events
+        case .earlier: return []
+        }
+    }
+    func isOwn(viewer: String) -> Bool {
+        switch self {
+        case .event(let e): return NotriageCore.isOwn(e, viewer: viewer)
+        case .own: return true
+        case .earlier: return false
+        }
+    }
+}
+
+/// A run of the viewer's own events of one kind, oldest first (never empty).
+struct OwnLine {
+    var events: [TimelineEvent]
+    var kind: TimelineKind { events[0].kind }
+    var last: TimelineEvent { events[events.count - 1] }
+    var id: String { "own:" + events[0].id }
+
+    /// "You commented · 3", "You pushed 5 commits", "You approved", "You asked mkral, lhorak for review".
+    var text: String {
+        let n = events.count
+        let count = n > 1 ? " · \(n)" : ""
+        switch kind {
+        case .comment: return "You commented" + count
+        case .approved: return "You approved" + count
+        case .changesRequested: return "You requested changes" + count
+        case .pushed:
+            // "2 commits" + "1 commit" -> "3 commits"; force pushes and other wordings get a count instead.
+            let commits = events.map { e -> Int? in
+                let words = (e.detail ?? "").split(separator: " ")
+                guard words.count == 2, words[1].hasPrefix("commit"), let k = Int(words[0]) else { return nil }
+                return k
+            }
+            if commits.allSatisfy({ $0 != nil }) {
+                let total = commits.reduce(0) { $0 + ($1 ?? 0) }
+                return "You pushed \(total) commit\(total == 1 ? "" : "s")"
+            }
+            if n == 1, (last.detail ?? "").lowercased().hasPrefix("force") { return "You force-pushed" }
+            return "You pushed" + count
+        case .reviewRequested:
+            var names: [String] = []
+            for e in events { if let d = e.detail, !d.isEmpty, !names.contains(d) { names.append(d) } }
+            return names.isEmpty ? "You requested a review" + count : "You asked \(names.joined(separator: ", ")) for review"
+        case .ciFailed: return "CI failed" + count
+        case .ciPassed: return "CI passed" + count
+        case .merged: return "You merged"
+        case .closed: return "You closed" + count
+        case .reopened: return "You reopened" + count
+        case .readyForReview: return "You marked it ready for review"
         }
     }
 }
@@ -25,6 +85,8 @@ struct EntryTimeline {
     var rows: [TimelineRow]
     /// Something is hidden, or was hidden and is now shown: Space or a click toggles it.
     var collapsible: Bool
+    /// The viewer's login: their events are worded "You" (own activity "In full").
+    var viewer: String = ""
     var isEmpty: Bool { aiSummary == nil && above.isEmpty && rows.isEmpty }
 }
 
@@ -118,6 +180,8 @@ final class PanelModel {
     @ObservationIgnored var onOpenURL: (String) -> Void = { _ in }
     @ObservationIgnored var onClose: () -> Void = {}
     @ObservationIgnored var onCountChange: (Int) -> Void = { _ in }
+    /// After new data was applied: the data and the tabs after snooze and done (set-aside entries included). For banners.
+    @ObservationIgnored var onLoaded: (PanelData, [TriageTab: [Entry]]) -> Void = { _, _ in }
 
     init(source: PanelDataSource, store: StateStore, hide: @escaping HideFunction,
          options: @escaping (Date, Settings.Snooze) -> [SnoozeOption] = { snoozeOptions($1, now: $0) },
@@ -191,45 +255,82 @@ final class PanelModel {
     /// Toast after a bulk done: "5 marked done", "1 marked done", "12 marked done in all tabs".
     static func batchToast(count: Int, allTabs: Bool) -> String { "\(count) marked done" + (allTabs ? " in all tabs" : "") }
 
-    /// An entry's events split at its last done: `old` at or before `doneAt`, `new` after it.
-    /// Never marked done: everything is `new` and `doneAt` is nil. Snoozing plays no part.
-    private func split(_ key: String) -> (old: [TimelineEvent], new: [TimelineEvent], doneAt: Date?) {
-        let all = data?.timelines[key] ?? []
-        guard let doneAt = states[key]?.doneAt else { return ([], all, nil) }
-        return (all.filter { $0.at <= doneAt }, events(all, since: doneAt), doneAt)
+    /// An entry's events as rows, split at its last done. Snoozing plays no part.
+    /// - Own activity "Hidden": the viewer's own events are dropped first (never shown, never counted).
+    /// - `old` is at or before `doneAt`, `new` after it. When nothing in `new` is by someone else, it all goes to `old`:
+    ///   the viewer's own events alone are not news. Never marked done: everything is `new` and `doneAt` is nil.
+    /// - Own activity "As one line": consecutive own events of one kind become one `.own` row (within `old` and within
+    ///   `new`, never across the done). "In full" and other people's events: one `.event` row each.
+    private func parts(_ key: String) -> (old: [TimelineRow], new: [TimelineRow], doneAt: Date?) {
+        let viewer = data?.snapshot.viewer ?? ""
+        let mode = settings.timeline.ownActivity
+        var all = data?.timelines[key] ?? []
+        if mode == .hidden { all.removeAll { isOwn($0, viewer: viewer) } }
+        guard let doneAt = states[key]?.doneAt else { return ([], Self.rows(all, viewer: viewer, mode: mode), nil) }
+        var old = all.filter { $0.at <= doneAt }, new = events(all, since: doneAt)
+        if !new.contains(where: { !isOwn($0, viewer: viewer) }) { old = all; new = [] }
+        return (Self.rows(old, viewer: viewer, mode: mode), Self.rows(new, viewer: viewer, mode: mode), doneAt)
     }
 
-    /// Whether the entry has anything not shown while collapsed: events up to its last done, or a long run of events.
+    /// Events (oldest first) to rows; with "As one line", runs of own events of one kind merge.
+    static func rows(_ list: [TimelineEvent], viewer: String, mode: Settings.OwnActivity) -> [TimelineRow] {
+        var out: [TimelineRow] = []
+        for e in list {
+            guard mode == .collapsed, isOwn(e, viewer: viewer) else { out.append(.event(e)); continue }
+            if case .own(var line)? = out.last, line.kind == e.kind {
+                line.events.append(e)
+                out[out.count - 1] = .own(line)
+            } else {
+                out.append(.own(OwnLine(events: [e])))
+            }
+        }
+        return out
+    }
+
+    /// Where the rows kept below an "N earlier events" row start, or nil when nothing is hidden. Rows, not events, are
+    /// counted (a merged own line is one row): more than `collapseAbove` rows keep the latest `keep`; when those are all
+    /// the viewer's own, the kept part reaches back to the latest row by someone else (if there is one).
+    static func collapseStart(_ rows: [TimelineRow], keep: Int, viewer: String) -> Int? {
+        guard rows.count > collapseAbove else { return nil }
+        var start = max(rows.count - keep, 0)
+        if let other = rows.lastIndex(where: { !$0.isOwn(viewer: viewer) }), other < start { start = other }
+        return start > 0 ? start : nil
+    }
+
+    /// With the model's sentence on top, it stands for the pile: only the latest row stays (as in the mock).
+    private func keepCount(_ key: String) -> Int { entrySummary(key) == nil ? Self.keepLatest : 1 }
+
+    /// Whether the entry has anything not shown while collapsed: events up to its last done, or a long run of rows.
     func hasHidden(_ key: String) -> Bool {
-        let (old, new, _) = split(key)
-        return !old.isEmpty || new.count > Self.collapseAbove
+        let (old, new, _) = parts(key)
+        return !old.isEmpty || Self.collapseStart(new, keep: keepCount(key), viewer: data?.snapshot.viewer ?? "") != nil
     }
 
-    /// The display rule:
-    /// - never marked done: the whole history, no divider; more than `collapseAbove` events show the latest
-    ///   `keepLatest` under an "N earlier events" row;
-    /// - marked done before: events after `doneAt` under a "New since <doneAt>" divider (collapsing by the same rule),
-    ///   and above it an "N earlier events" row for the events up to `doneAt`. With nothing after `doneAt`,
-    ///   that row alone (no divider).
-    /// - expanded (one flag per entry, Space or a click): every event; those up to `doneAt` dimmed above the divider.
+    /// The display rule (rows as built by `parts`):
+    /// - never marked done: the whole history, no divider; more than `collapseAbove` rows show the latest
+    ///   `keepLatest` (reaching back to someone else's row, see `collapseStart`) under an "N earlier events" row;
+    /// - marked done before: rows after `doneAt` under a "New since <doneAt>" divider (collapsing by the same rule),
+    ///   and above it an "N earlier events" row for the events up to `doneAt`. With nothing after `doneAt` by someone
+    ///   else, that row alone (no divider).
+    /// - expanded (one flag per entry, Space or a click): every row; those up to `doneAt` dimmed above the divider.
+    /// "N earlier events" counts the events behind the row (a merged own line counts each of its events).
     func timeline(for entry: Entry) -> EntryTimeline {
-        let (old, new, doneAt) = split(entry.key)
+        let (old, new, doneAt) = parts(entry.key)
+        let viewer = data?.snapshot.viewer ?? ""
         let fmt = timeFormat
         let since = (doneAt != nil && !new.isEmpty) ? doneAt.map { "New since \(fmt.clock($0))" } : nil
-        let collapsible = !old.isEmpty || new.count > Self.collapseAbove
         let summary = entrySummary(entry.key)
+        let cut = Self.collapseStart(new, keep: keepCount(entry.key), viewer: viewer)
+        let collapsible = !old.isEmpty || cut != nil
         if ui.expanded.contains(entry.key) && collapsible {
-            return EntryTimeline(aiSummary: summary, above: old.map { .event($0) }, since: since, rows: new.map { .event($0) }, collapsible: true)
+            return EntryTimeline(aiSummary: summary, above: old, since: since, rows: new, collapsible: true, viewer: viewer)
         }
-        let above: [TimelineRow] = old.isEmpty ? [] : [Self.earlierRow(old, fmt)]
-        guard new.count > Self.collapseAbove else {
-            return EntryTimeline(aiSummary: summary, above: above, since: since, rows: new.map { .event($0) }, collapsible: collapsible)
+        let above: [TimelineRow] = old.isEmpty ? [] : [Self.earlierRow(old.flatMap(\.events), fmt)]
+        guard let cut else {
+            return EntryTimeline(aiSummary: summary, above: above, since: since, rows: new, collapsible: collapsible, viewer: viewer)
         }
-        // With the model's sentence on top, it stands for the pile: only the latest event stays (as in the mock).
-        let keep = summary == nil ? Self.keepLatest : 1
-        let hidden = Array(new.dropLast(keep))
         return EntryTimeline(aiSummary: summary, above: above, since: since,
-                             rows: [Self.earlierRow(hidden, fmt)] + new.suffix(keep).map { .event($0) }, collapsible: true)
+                             rows: [Self.earlierRow(new[..<cut].flatMap(\.events), fmt)] + new[cut...], collapsible: true, viewer: viewer)
     }
 
     /// "4 earlier events · Mon 11:02 to today 11:50", "1 earlier event · 3 Dec".
@@ -293,11 +394,12 @@ final class PanelModel {
         loadedAt = clock()
         errorText = nil
         recompute()
+        onLoaded(newData, unfiltered)
     }
 
     private func recompute() {
         guard let data else { visible = [:]; unfiltered = [:]; return }
-        unfiltered = hide(triage(data.snapshot, settings: settings.rules), data.snapshot, states, clock(), settings)
+        unfiltered = hide(triage(data.snapshot, settings: settings.rules), data.snapshot, states, clock(), settings, data.timelines)
         applyInsights()
         scheduleInsights()
     }
@@ -607,6 +709,31 @@ final class PanelModel {
         guard let d = drag, d.key == key else { return }
         drag = nil
         if !d.cancelled, ui.selected == key { ui.slide = 0 }
+    }
+
+    /// Puts the selection on the entry with `key` (a banner was clicked): its tab, or the set-aside list when it is
+    /// there. When it is gone, opens `tab` (or leaves the tab as is when that is empty). True when the entry was found.
+    @discardableResult
+    func focusEntry(_ key: String?, tab: TriageTab) -> Bool {
+        if let d = drag, !d.cancelled { cancelDrag() }
+        ui.slide = 0
+        if let key {
+            let tabs = [tab] + TriageTab.allCases.filter { $0 != tab }
+            if let found = tabs.first(where: { entries($0).contains { $0.key == key } }) {
+                ui.tab = found
+                ui.selected = key
+                ui = KeyReducer.normalized(ui, navContext)
+                return true
+            }
+            if setAside.contains(where: { $0.key == key }) {
+                ui.setAsideOpen = true
+                ui.focus = .setAside(key)
+                ui = KeyReducer.normalized(ui, navContext)
+                return true
+            }
+        }
+        if !entries(tab).isEmpty { selectTab(tab) }
+        return false
     }
 
     func selectTab(_ tab: TriageTab) {

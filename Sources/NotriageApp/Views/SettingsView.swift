@@ -355,7 +355,7 @@ private struct DoneSection: View {
     let c: SettingsController
     var body: some View {
         Section("Done") {
-            ToggleRow("Bring back on new activity", "A done entry returns when something new happens. Off: hidden until undone.",
+            ToggleRow("Bring back on new activity", "A done entry returns when someone else acts on it. Off: hidden until undone.",
                       c.binding(\.done.reappearOnNewActivity))
         }
     }
@@ -374,12 +374,23 @@ private struct GeneralSection: View {
                 Text("Refresh every")
                 Text("How often GitHub is asked for news.")
             }
-            ToggleRow("Show banners", "Not available yet.", c.binding(\.notifications.bannersEnabled))
+            ToggleRow("Show banners", "One new review request or mention shows its content; several at once show a count.",
+                      c.binding(\.notifications.bannersEnabled))
             LabeledContent {
                 Text(HotKeyConfig.display).monospaced().foregroundStyle(.secondary)
             } label: {
                 Text("Global shortcut")
                 Text("Opens and closes the panel. It cannot be changed yet.")
+            }
+        }
+        Section("Timeline") {
+            Picker(selection: c.binding(\.timeline.ownActivity)) {
+                ForEach(SettingsUI.ownActivityChoices, id: \.value) { o in
+                    Text(o.label).tag(o.value)
+                }
+            } label: {
+                Text("Show my own activity")
+                Text("Your comments, pushes and reviews in an entry's history.")
             }
         }
         Section {

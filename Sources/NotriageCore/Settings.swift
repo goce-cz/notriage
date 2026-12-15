@@ -13,11 +13,12 @@ public struct Settings: Codable, Equatable, Sendable {
     public var sync = Sync()
     public var notifications = Notifications()
     public var ai = AI()
+    public var timeline = Timeline()
 
     public init(rules: Rules = .init(), wake: Wake = .init(), done: Done = .init(), snooze: Snooze = .init(),
-                sync: Sync = .init(), notifications: Notifications = .init(), ai: AI = .init()) {
+                sync: Sync = .init(), notifications: Notifications = .init(), ai: AI = .init(), timeline: Timeline = .init()) {
         self.rules = rules; self.wake = wake; self.done = done; self.snooze = snooze
-        self.sync = sync; self.notifications = notifications; self.ai = ai
+        self.sync = sync; self.notifications = notifications; self.ai = ai; self.timeline = timeline
     }
 
     public init(from decoder: Decoder) throws {
@@ -30,6 +31,7 @@ public struct Settings: Codable, Equatable, Sendable {
         sync = try c.value(.sync, d.sync)
         notifications = try c.value(.notifications, d.notifications)
         ai = try c.value(.ai, d.ai)
+        timeline = try c.value(.timeline, d.timeline)
     }
 
     private enum Defaults { static let value = Settings() }
@@ -106,8 +108,8 @@ public struct Settings: Codable, Equatable, Sendable {
     // MARK: Done
 
     public struct Done: Codable, Equatable, Sendable {
-        /// A done entry comes back when the item is updated after it was marked done.
-        /// When false it stays hidden until the user undoes it.
+        /// A done entry comes back when someone other than you acts on the item after it was marked done
+        /// (see `applyState`). When false it stays hidden until the user undoes it.
         public var reappearOnNewActivity = true
 
         public init() {}
@@ -164,6 +166,29 @@ public struct Settings: Codable, Equatable, Sendable {
         public init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             bannersEnabled = try c.value(.bannersEnabled, Notifications().bannersEnabled)
+        }
+    }
+
+    // MARK: Timeline (how an entry's events are shown)
+
+    /// How the viewer's own events (comments, pushes, reviews, requests) appear in an entry's timeline.
+    public enum OwnActivity: String, Codable, CaseIterable, Sendable {
+        /// Each run of own events of one kind is one quiet line: "You commented · 3".
+        case collapsed
+        /// Like anyone else's, worded "You commented".
+        case full
+        /// Not shown and not counted.
+        case hidden
+    }
+
+    public struct Timeline: Codable, Equatable, Sendable {
+        public var ownActivity: OwnActivity = .collapsed
+
+        public init() {}
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            ownActivity = try c.value(.ownActivity, Timeline().ownActivity)
         }
     }
 

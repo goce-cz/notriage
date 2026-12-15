@@ -23,9 +23,11 @@ enum SelfCheck {
         swipe()
         gestureModel()
         timelines()
+        ownActivity()
         syncing()
         settingsChecks()
         aiChecks()
+        notifierChecks()
         print(failures == 0 ? "selfcheck: all \(checks) passed" : "selfcheck: \(failures) failed")
         return failures == 0
     }
@@ -429,7 +431,9 @@ enum SelfCheck {
         try? store.put(ItemState(key: "t/r#2", doneAt: t(45)))
         try? store.put(ItemState(key: "t/r#3", doneAt: t(50)))
         try? store.put(ItemState(key: "t/r#4", doneAt: t(85), lastSeenAt: DemoData.now))
-        let m = PanelModel(source: DemoDataSource(), store: store, hide: demoHide, clock: { DemoData.now })
+        // The display rule on its own: done entries come back by updatedAt here (as with no timelines), so #3, done with
+        // nothing after it, is shown. Which done entries come back is checked in ownActivity().
+        let m = PanelModel(source: DemoDataSource(), store: store, hide: { tabs, snap, states, now, settings, _ in demoHide(tabs, snap, states, now, settings, [:]) }, clock: { DemoData.now })
         m.apply(PanelData(snapshot: snap, timelines: tl))
         m.panelDidOpen()
         func entry(_ n: Int) -> Entry? { TriageTab.allCases.flatMap { m.entries($0) }.first { $0.key == "t/r#\(n)" } }
@@ -497,6 +501,120 @@ enum SelfCheck {
             let y = m2.timeline(for: e)
             check(y.since == nil && y.above.isEmpty && events(y.rows).count == 6 && !y.collapsible && !m2.selectedIsCollapsible, "6 events never done: all shown, no hint")
         } else { check(false, "short entry visible") }
+    }
+
+    /// The viewer's own events: one quiet line, in full, or hidden; collapsing counts rows; own events alone are not
+    /// news (no "New since" for them, and they do not bring a done entry back).
+    private static func ownActivity() {
+        let cal = Calendar.current
+        let me = DemoData.viewer
+        func t(_ minutes: Int) -> Date { cal.date(byAdding: .minute, value: -minutes, to: DemoData.now)! }
+        func ev(_ id: String, _ kind: TimelineKind, _ actor: String, _ ago: Int, _ detail: String? = nil) -> TimelineEvent {
+            TimelineEvent(id: id, kind: kind, actor: actor, at: t(ago), body: kind == .comment ? "text \(id)" : nil, detail: detail)
+        }
+        let item = { (n: Int) in Item(repo: "o/r", number: n, title: "O\(n)", url: "https://github.com/o/r/pull/\(n)", author: "x",
+                                      updatedAt: t(1), requestedUsers: [me], reviewRequests: [ReviewRequest(user: me, at: t(500))]) }
+        let snap = Snapshot(viewer: me, items: (1...6).map(item), mentions: [], teamMembers: [:], fetchedAt: DemoData.now)
+        let tl: [String: [TimelineEvent]] = [
+            // never done; own runs of one kind merge
+            "o/r#1": [ev("x100", .comment, "x", 100), ev("m90", .comment, me, 90), ev("m80", .comment, "YOU", 80), ev("m70", .comment, me, 70),
+                      ev("y60", .pushed, "y", 60, "1 commit"), ev("m50", .pushed, me, 50, "2 commits"), ev("m45", .pushed, me, 45, "1 commit"),
+                      ev("m40", .approved, me, 40), ev("z30", .comment, "z", 30)],
+            // never done; the latest rows are all own: the kept part reaches back to someone else's
+            "o/r#2": [ev("a100", .comment, "a", 100), ev("a90", .comment, "a", 90), ev("a80", .comment, "a", 80), ev("a70", .comment, "a", 70),
+                      ev("a60", .comment, "a", 60), ev("m50", .comment, me, 50), ev("m40", .pushed, me, 40, "1 commit"),
+                      ev("m30", .approved, me, 30), ev("m20", .reviewRequested, me, 20, "mkral")],
+            // never done; a merged own line among the hidden rows
+            "o/r#3": [ev("m100", .comment, me, 100), ev("m95", .comment, me, 95), ev("m90", .comment, me, 90)]
+                + [80, 70, 60, 50, 40, 30, 20].map { ev("f\($0)", .comment, "f", $0) },
+            // done 50 min ago, only own events after: hidden (updatedAt moved, but by you)
+            "o/r#4": [ev("f100", .comment, "f", 100), ev("m40", .comment, me, 40), ev("m30", .pushed, me, 30, "1 commit")],
+            // done 50 min ago, someone else after: back, with "New since"
+            "o/r#5": [ev("f100", .comment, "f", 100), ev("m40", .comment, me, 40), ev("f30", .comment, "f", 30)],
+            // o/r#6: done 50 min ago, no timeline at all: back by updatedAt
+        ]
+        let store = InMemoryStore()
+        for n in [4, 5, 6] { try? store.put(ItemState(key: "o/r#\(n)", doneAt: t(50))) }
+        let m = PanelModel(source: DemoDataSource(), store: store, hide: demoHide, clock: { DemoData.now })
+        m.apply(PanelData(snapshot: snap, timelines: tl))
+        m.panelDidOpen()
+        func entry(_ n: Int) -> Entry? { TriageTab.allCases.flatMap { m.entries($0) }.first { $0.key == "o/r#\(n)" } }
+        func ids(_ rows: [TimelineRow]) -> [String] {
+            rows.map { r in
+                switch r {
+                case .event(let e): return e.id
+                case .own(let l): return "own(" + l.events.map(\.id).joined(separator: ",") + ")"
+                case .earlier(let n, _): return "earlier \(n)"
+                }
+            }
+        }
+        func texts(_ rows: [TimelineRow]) -> [String] { rows.compactMap { if case .own(let l) = $0 { return l.text } else { return nil } } }
+        func mode(_ o: Settings.OwnActivity) { var s = m.settings; s.timeline.ownActivity = o; m.updateSettings(s) }
+
+        // Reappear: own activity alone keeps a done entry hidden; someone else's brings it back; no timeline: updatedAt.
+        check(entry(4) == nil, "done, only own events after: stays hidden although updatedAt moved")
+        check(entry(5) != nil && entry(6) != nil, "done, someone else after: back; no timeline: back by updatedAt")
+        guard let e1 = entry(1), let e2 = entry(2), let e3 = entry(3), let e5 = entry(5) else { check(false, "own-activity entries visible"); return }
+
+        // Collapsed (the default)
+        check(m.settings.timeline.ownActivity == .collapsed, "default: own activity as one line")
+        var x = m.timeline(for: e1)
+        check(ids(x.rows) == ["x100", "own(m90,m80,m70)", "y60", "own(m50,m45)", "own(m40)", "z30"] && !x.collapsible,
+              "collapsed: consecutive own events of one kind merge (login compared case-insensitively); 6 rows, nothing hidden")
+        check(texts(x.rows) == ["You commented · 3", "You pushed 3 commits", "You approved"], "collapsed: wording \(texts(x.rows))")
+        x = m.timeline(for: e2)
+        check(ids(x.rows) == ["earlier 4", "a60", "own(m50)", "own(m40)", "own(m30)", "own(m20)"] && x.collapsible,
+              "collapsed: latest rows all own, the kept part reaches back to someone else's row \(ids(x.rows))")
+        check(texts(x.rows).last == "You asked mkral for review", "collapsed: review request wording")
+        x = m.timeline(for: e3)
+        check(ids(x.rows) == ["earlier 7", "f40", "f30", "f20"], "collapsed: a merged line is one row; the earlier row counts its events \(ids(x.rows))")
+        x = m.timeline(for: e5)
+        check(x.since?.hasPrefix("New since") == true && ids(x.above) == ["earlier 1"] && ids(x.rows) == ["own(m40)", "f30"],
+              "collapsed: own line inside New since, with someone else's event")
+
+        // Full: own events as anyone's, worded You (the view gets the viewer)
+        mode(.full)
+        x = m.timeline(for: e1)
+        check(ids(x.rows) == ["earlier 6", "m45", "m40", "z30"] && x.viewer == me, "full: 9 rows collapse to 6 earlier + 3 \(ids(x.rows))")
+        x = m.timeline(for: e2)
+        check(ids(x.rows) == ["earlier 4", "a60", "m50", "m40", "m30", "m20"], "full: kept part reaches back to someone else's row")
+        x = m.timeline(for: e3)
+        check(ids(x.rows) == ["earlier 7", "f40", "f30", "f20"], "full: earlier row counts own events")
+
+        // Hidden: own events neither shown nor counted
+        mode(.hidden)
+        x = m.timeline(for: e1)
+        check(ids(x.rows) == ["x100", "y60", "z30"] && !x.collapsible, "hidden: own events dropped")
+        x = m.timeline(for: e2)
+        check(ids(x.rows) == ["a100", "a90", "a80", "a70", "a60"] && !m.hasHidden(e2.key), "hidden: 5 rows, nothing to expand")
+        x = m.timeline(for: e3)
+        check(ids(x.rows) == ["earlier 4", "f40", "f30", "f20"], "hidden: own events not counted in the earlier row \(ids(x.rows))")
+        x = m.timeline(for: e5)
+        check(ids(x.above) == ["earlier 1"] && ids(x.rows) == ["f30"] && x.since != nil, "hidden: New since without own events")
+        mode(.collapsed)
+
+        // New since never holds only own events: shown by updatedAt (no timelines in the hide rule), #4 has no divider and
+        // its own events after the done sit behind the earlier row.
+        let m2 = PanelModel(source: DemoDataSource(), store: store, hide: { tabs, snap, states, now, settings, _ in demoHide(tabs, snap, states, now, settings, [:]) }, clock: { DemoData.now })
+        m2.apply(PanelData(snapshot: snap, timelines: tl))
+        m2.panelDidOpen()
+        if let e4 = TriageTab.allCases.flatMap({ m2.entries($0) }).first(where: { $0.key == "o/r#4" }) {
+            let y = m2.timeline(for: e4)
+            check(y.since == nil && ids(y.above) == ["earlier 3"] && y.rows.isEmpty, "only own events after done: no New since, all behind the earlier row")
+            m2.select(e4.key); m2.handle(.space)
+            let open = m2.timeline(for: e4)
+            check(open.since == nil && ids(open.above) == ["f100", "own(m40)", "own(m30)"] && open.rows.isEmpty, "expanded: all dimmed above, no divider")
+        } else { check(false, "o/r#4 visible with the updatedAt rule") }
+
+        check(SettingsUI.ownActivityChoices.map(\.value) == Settings.OwnActivity.allCases
+              && SettingsUI.ownActivityChoices.map(\.label) == ["As one line", "In full", "Hidden"], "settings: own activity choices")
+
+        // Demo data shows own lines: two own comments in a row on the assigned issue.
+        let demo = DemoData.makeModel()
+        demo.apply(DemoData.panelData)
+        if let issue = demo.entries(.assigned).first(where: { $0.key == "acme/api#861" }) {
+            check(texts(demo.timeline(for: issue).rows) == ["You commented · 2"], "demo: two own comments as one line")
+        } else { check(false, "demo: assigned issue visible") }
     }
 
     /// Before the first load: "Syncing…", no all-done, no count; a failed first load says so and that it retries.

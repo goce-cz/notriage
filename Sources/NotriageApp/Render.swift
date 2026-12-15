@@ -3,6 +3,7 @@ import SwiftUI
 import NotriageCore
 
 /// `--render <file.png> [--live] [--tab <name>] [--dark|--light] [--snoozing N] [--done-pending] [--drag DX] [--select N] [--expand] [--toast <text>] [--delete N] [--done-tab] [--all-done] [--syncing] [--sync-failed]`
+/// Own activity in timelines: `[--own collapsed|full|hidden]`.
 /// AI (demo insights are on by default): `[--ai-off] [--ai-error] [--ai-busy] [--no-start-here] [--no-entry-summaries] [--no-set-aside] [--summary N] [--set-aside] [--set-aside-open N]`
 /// Renders the panel with demo data (or live data with --live) offscreen to a PNG (2x), so the look can be checked without a screen.
 @MainActor
@@ -32,6 +33,14 @@ enum Renderer {
             // --ai-busy: a newer generation is running (after one done). No cache for these two, so the async path is taken.
             var settings = DemoData.aiSettings
             if args.contains("--ai-off") { settings.ai.provider = .off }
+            // --own collapsed|full|hidden: how your own events show in timelines (default: collapsed).
+            if let name = value("--own") {
+                guard let mode = Settings.OwnActivity(rawValue: name.lowercased()) else {
+                    FileHandle.standardError.write(Data("unknown --own \(name); use collapsed, full or hidden\n".utf8))
+                    return 2
+                }
+                settings.timeline.ownActivity = mode
+            }
             for (flag, path) in [("--no-start-here", \Settings.AI.startHereSummary), ("--no-entry-summaries", \Settings.AI.entrySummaries),
                                  ("--no-set-aside", \Settings.AI.setAsideUnimportant)] where args.contains(flag) {
                 settings.ai[keyPath: path] = false

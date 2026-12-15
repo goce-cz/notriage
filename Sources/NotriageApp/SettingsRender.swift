@@ -13,7 +13,7 @@ import NotriageCore
 ///   drawn, to `<file>-<pane>.png`.
 /// - `--window`: the whole window (sidebar and pane) at its default size instead of the pane alone.
 /// - `--load-error`: with the "could not be read" notice. `--changed`: non-default values (dependent controls
-///   disabled, a custom refresh interval, a passed and a duplicate snooze option, an AI provider).
+///   disabled, a custom refresh interval, a passed and a duplicate snooze option, an AI provider, own activity hidden).
 /// - `--settings <path>`: read that settings file instead (read only), e.g. to show the file path line or a real load error.
 @MainActor
 enum SettingsRenderer {
@@ -41,6 +41,7 @@ enum SettingsRenderer {
             settings.snooze.workingDaysOnly = false
             settings.ai.provider = .claudeCLI
             settings.ai.model = "sonnet"
+            settings.timeline.ownActivity = .hidden
         }
         // --settings <path>: read that file (never written: rendering changes nothing), to show the path line or its notice.
         let controller = value("--settings").map { SettingsController(store: SettingsStore(url: URL(fileURLWithPath: $0))) }

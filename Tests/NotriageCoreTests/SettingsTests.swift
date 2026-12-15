@@ -259,6 +259,16 @@ func decodeSettings(_ json: String) throws -> Settings { try SettingsStore.decod
     #expect(s == settings { $0.rules.mineIncludeDrafts = false })
 }
 
+@Test func decodeOwnActivity() throws {
+    // Files from before the setting existed: the default (one quiet line).
+    #expect(try decodeSettings(#"{"rules": {"hideOthersDrafts": false}}"#).timeline.ownActivity == .collapsed)
+    #expect(try decodeSettings(#"{"timeline": {}}"#).timeline.ownActivity == .collapsed)
+    for mode in Settings.OwnActivity.allCases {
+        #expect(try decodeSettings(#"{"timeline": {"ownActivity": "\#(mode.rawValue)"}}"#).timeline.ownActivity == mode)
+    }
+    #expect(throws: (any Error).self) { try decodeSettings(#"{"timeline": {"ownActivity": "loud"}}"#) }
+}
+
 @Test func decodeNullTakesDefault() throws {
     #expect(try decodeSettings(#"{"rules": null, "wake": {"onDirectMention": null}}"#) == Settings())
 }
@@ -275,6 +285,7 @@ func decodeInvalidThrows(_ json: String) {
     s.snooze.presets = [.init(dayOffset: 1, hour: 10, minute: 15)]; s.snooze.workingDaysOnly = false
     s.sync.intervalSeconds = 600; s.notifications.bannersEnabled = true
     s.ai.provider = .codexCLI; s.ai.model = "o3"; s.ai.entrySummaries = false
+    s.timeline.ownActivity = .hidden
     #expect(try SettingsStore.decode(SettingsStore.encode(s)) == s)
     let text = String(decoding: try SettingsStore.encode(s), as: UTF8.self)
     #expect(text.contains("\n  \"ai\" : {"))  // pretty-printed, readable by hand

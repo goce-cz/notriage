@@ -70,7 +70,7 @@ enum DemoData {
                  reviews: [Review(author: "tnovak", state: .approved, submittedAt: at(1, "18:02")), Review(author: "dkovar", state: .approved, submittedAt: at(0, "10:20"))]),
             // Assigned
             Item(repo: "acme/api", number: 861, title: "Webhook retries double-charge on timeout", url: url("acme/api", 861, pr: false), author: "ebartos",
-                 isPullRequest: false, updatedAt: at(1, "09:45"), assignees: [viewer]),
+                 isPullRequest: false, updatedAt: at(1, "10:12"), assignees: [viewer]),
             Item(repo: "acme/web", number: 1501, title: "Move feature flags to the config service", url: url("acme/web", 1501), author: "pvesela",
                  updatedAt: at(0, "11:20"), assignees: [viewer]),
         ]
@@ -166,6 +166,8 @@ enum DemoData {
             ],
             "acme/web#1475": [
                 ev("f0", .pushed, viewer, 0, "11:10", detail: "1 commit"),
+                ev("f0b", .pushed, viewer, 0, "11:32", detail: "2 commits"),
+                ev("f0c", .reviewRequested, viewer, 0, "11:33", detail: "mkral"),
                 ev("f1", .ciFailed, "ghost", 0, "12:15", detail: "e2e/checkout.spec.ts"),
             ],
             "acme/api#889": [
@@ -175,6 +177,9 @@ enum DemoData {
             ],
             "acme/api#861": [
                 ev("h1", .comment, "ebartos", 1, "09:45", body: "Two more customers hit this over the weekend. Is it covered by #897?"),
+                // Two of your own comments in a row: one quiet "You commented · 2" line by default.
+                ev("h2", .comment, viewer, 1, "10:10", body: "Not by #897: that one only stops duplicates inside one second."),
+                ev("h3", .comment, viewer, 1, "10:12", body: "I'll take it once #897 lands."),
             ],
             "acme/web#1501": [
                 ev("j1", .comment, "pvesela", 0, "11:20", body: "Assigning this to you since you wrote the flags module. No rush, but it blocks the cleanup in January."),

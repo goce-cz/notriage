@@ -43,3 +43,17 @@ public func events(_ all: [TimelineEvent], since: Date?) -> [TimelineEvent] {
     guard let since else { return all }
     return all.filter { $0.at > since }
 }
+
+// MARK: - Own activity
+
+/// The event was done by the viewer (login compared case-insensitively). Everything else counts as someone
+/// else's: people, bots, the derived CI events ("CI", "ghost"). Automation posting under the viewer's own
+/// account is the viewer's.
+public func isOwn(_ event: TimelineEvent, viewer: String) -> Bool {
+    !viewer.isEmpty && event.actor.caseInsensitiveCompare(viewer) == .orderedSame
+}
+
+/// Some event after `date` was done by someone other than the viewer.
+public func hasOthersActivity(_ events: [TimelineEvent], after date: Date, viewer: String) -> Bool {
+    events.contains { $0.at > date && !isOwn($0, viewer: viewer) }
+}
