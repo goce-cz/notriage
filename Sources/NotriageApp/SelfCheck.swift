@@ -19,6 +19,8 @@ enum SelfCheck {
         slideAxis()
         swipe()
         gestureModel()
+        timelines()
+        syncing()
         print(failures == 0 ? "selfcheck: all passed" : "selfcheck: \(failures) failed")
         return failures == 0
     }
@@ -191,7 +193,7 @@ enum SelfCheck {
         check(m.states[first]?.doneAt == DemoData.now && m.entries(.direct).count == 1, "enter at done writes doneAt and hides")
         check(m.toast?.text == "Marked done" && m.toast?.canUndo == true && m.ui.selected == second, "done toast offers undo")
         m.handle(.undo)
-        check(m.states == start && m.ui.selected == first, "undo restores")
+        check(same(m.states, start) && m.ui.selected == first, "undo restores")
         m.handle(.left); m.handle(.escape)
         check(m.ui.slide == 0 && closed == 0, "esc at done pending does not close")
         m.handle(.left); m.select(second)
@@ -210,7 +212,7 @@ enum SelfCheck {
         m.dragEnded(second, translation: 60)
         check(m.drag == nil && m.states[second]?.snoozedUntil == pick.until && m.toast?.text == "Snoozed until \(inSentence(pick.label))", "release at option 2 snoozes")
         m.handle(.undo)
-        check(m.states == start, "undo drag snooze")
+        check(same(m.states, start), "undo drag snooze")
 
         // drag left past the done step: done
         m.dragBegan(first); m.dragChanged(first, translation: -45)
@@ -223,7 +225,7 @@ enum SelfCheck {
         m.dragBegan(first); m.dragChanged(first, translation: 20)
         check(m.ui.slide == 0, "under the first step: rest")
         m.dragEnded(first, translation: 20)
-        check(m.states == start && m.ui.slide == 0 && m.drag == nil, "short drag springs back, nothing written")
+        check(same(m.states, start) && m.ui.slide == 0 && m.drag == nil, "short drag springs back, nothing written")
 
         // esc during a drag: back to rest, panel stays, the release does nothing
         m.dragBegan(first); m.dragChanged(first, translation: 60)
@@ -232,11 +234,11 @@ enum SelfCheck {
         m.dragChanged(first, translation: 90)
         check(m.ui.slide == 0, "the cancelled drag no longer moves the card")
         m.dragEnded(first, translation: 90)
-        check(m.states == start && m.drag == nil, "release after esc does nothing")
+        check(same(m.states, start) && m.drag == nil, "release after esc does nothing")
 
         // a drag that vanishes without an end
         m.dragBegan(first); m.dragChanged(first, translation: 40); m.dragAbandoned(first)
-        check(m.ui.slide == 0 && m.drag == nil && m.states == start, "abandoned drag: rest")
+        check(m.ui.slide == 0 && m.drag == nil && same(m.states, start), "abandoned drag: rest")
 
         // a drag can pick up a keyboard nudge
         m.handle(.right)
@@ -245,7 +247,7 @@ enum SelfCheck {
         m.dragEnded(first, translation: -100)
         check(m.states[first]?.doneAt == DemoData.now, "dragged from option 1 back past rest to done: done")
         m.handle(.undo)
-        check(m.states == start, "undo")
+        check(same(m.states, start), "undo")
 
         // label clicks
         m.select(first); m.handle(.left); m.pickSlide(-1)
@@ -291,7 +293,7 @@ enum SelfCheck {
         let start = m.states
         m.handle(.right)
         m.handle(.doneTab); m.handle(.doneAll)
-        check(m.states == start && m.ui.snoozeStep == 1 && !m.showsTabDoneHint, "bulk done does nothing while snoozing")
+        check(same(m.states, start) && m.ui.snoozeStep == 1 && !m.showsTabDoneHint, "bulk done does nothing while snoozing")
         m.handle(.escape)
 
         // tab done: exactly the active tab's visible entries, selection and tab come back with one undo
@@ -306,7 +308,7 @@ enum SelfCheck {
         m.handle(.doneTab)
         check(m.toast?.text == "2 marked done", "tab done on the now empty tab does nothing")
         m.handle(.undo)
-        check(m.states == start, "one undo restores every state of the batch")
+        check(same(m.states, start), "one undo restores every state of the batch")
         check(m.ui.tab == .direct && m.ui.selected == selBefore && selBefore == "acme/api#902", "undo restores tab and selection")
         check(m.toast?.text == "2 restored" && !m.canUndo, "undo toast, one step only")
 
@@ -356,9 +358,10 @@ enum SelfCheck {
         let counts = TriageTab.allCases.map { m.entries($0).count }
         check(counts == [2, 3, 3, 2, 2], "demo tab counts \(counts)")
         check(m.ui.tab == .direct && m.ui.selected == "acme/web#1482", "initial selection")
-        check(m.timeline(for: m.entries(.direct)[0]).since?.hasPrefix("New since") == true, "since divider")
+        let reappeared = m.timeline(for: m.entries(.direct)[0])
+        check(reappeared.since?.hasPrefix("New since") == true && reappeared.above.count == 1 && reappeared.rows.count == 4, "done before: since divider at doneAt")
         let long = m.timeline(for: m.entries(.direct)[1])
-        check(long.collapsible && long.rows.count == 4, "long thread collapses to an earlier row + 3")
+        check(long.since == nil && long.above.isEmpty && long.collapsible && long.rows.count == 4, "never done: no divider, long thread collapses to an earlier row + 3")
 
         // done + undo restores the previous state
         let before = m.states["acme/web#1482"]
@@ -375,7 +378,7 @@ enum SelfCheck {
         let pick = m.options[1]
         m.handle(.enter)
         let s = m.states["acme/web#1482"]
-        check(s?.snoozedUntil == pick.until && s?.snoozedAt == DemoData.now && s?.lastSeenAt == before?.lastSeenAt, "snooze writes until/at")
+        check(s?.snoozedUntil == pick.until && s?.snoozedAt == DemoData.now && s?.doneAt == before?.doneAt, "snooze writes until/at")
         check(m.toast?.text == "Snoozed until \(inSentence(pick.label))", "snooze toast")
         m.handle(.undo)
         check(m.states["acme/web#1482"] == before, "undo snooze")
@@ -386,15 +389,123 @@ enum SelfCheck {
         m.handle(.right); m.handle(.enter)
         check(m.states["acme/web#1475"]?.checksWhenSnoozed == .failure, "checksWhenSnoozed")
 
-        // open, close, lastSeenAt
+        // open, close: closing writes nothing
         m.selectTab(.direct)
         m.handle(.enter)
         check(opened == ["https://github.com/acme/web/pull/1482"], "open url")
         m.handle(.escape)
         check(closed == 1, "esc closes")
+        let atClose = m.states
+        let timelineBefore = m.timeline(for: m.entries(.direct)[0])
         m.panelDidClose()
-        check(m.states["acme/api#902"]?.lastSeenAt == DemoData.now && m.states["acme/api#897"]?.lastSeenAt == DemoData.now, "close marks shown tabs seen")
-        check(m.states["acme/web#1490"]?.lastSeenAt == nil, "tabs not shown stay unseen")
-        check(m.timeline(for: m.entries(.direct)[0]).rows.isEmpty, "nothing new after close")
+        check(m.states == atClose, "closing writes no state")
+        m.panelDidOpen()
+        let reopened = m.timeline(for: m.entries(.direct)[0])
+        check(reopened.rows.map(\.id) == timelineBefore.rows.map(\.id) && reopened.since == timelineBefore.since, "timeline the same after close and reopen")
+    }
+
+    /// The timeline's display rule: split at the last done, earlier events behind one row, one flag expands everything.
+    private static func timelines() {
+        let cal = Calendar.current
+        func t(_ minutes: Int) -> Date { cal.date(byAdding: .minute, value: -minutes, to: DemoData.now)! }
+        func evs(_ prefix: String, _ ages: [Int]) -> [TimelineEvent] {
+            ages.map { TimelineEvent(id: "\(prefix)\($0)", kind: .pushed, actor: "x", at: t($0), detail: "1 commit") }
+        }
+        let item = { (n: Int) in Item(repo: "t/r", number: n, title: "T\(n)", url: "https://github.com/t/r/pull/\(n)", author: "x",
+                                      updatedAt: t(1), requestedUsers: [DemoData.viewer], reviewRequests: [ReviewRequest(user: DemoData.viewer, at: t(500))]) }
+        let snap = Snapshot(viewer: DemoData.viewer, items: (1...4).map(item), mentions: [], teamMembers: [:], fetchedAt: DemoData.now)
+        let tl: [String: [TimelineEvent]] = [
+            "t/r#1": evs("a", Array(stride(from: 100, through: 10, by: -10))),   // 10 events, never done
+            "t/r#2": evs("b", [100, 90, 80, 70, 60, 50, 40, 30, 20]),            // done 45 min ago: 6 at or before, 3 after
+            "t/r#3": evs("c", [100, 90, 80]),                                     // done 50 min ago: nothing after
+            "t/r#4": evs("d", [100, 90, 80, 70, 60, 50, 40, 30, 20, 15, 12, 10, 8, 5, 3, 2]),  // done 85 min ago: 2 before, 14 after
+        ]
+        let store = InMemoryStore()
+        try? store.put(ItemState(key: "t/r#2", doneAt: t(45)))
+        try? store.put(ItemState(key: "t/r#3", doneAt: t(50)))
+        try? store.put(ItemState(key: "t/r#4", doneAt: t(85), lastSeenAt: DemoData.now))
+        let m = PanelModel(source: DemoDataSource(), store: store, hide: demoHide, options: { demoSnoozeOptions(now: $0) }, clock: { DemoData.now })
+        m.apply(PanelData(snapshot: snap, timelines: tl))
+        m.panelDidOpen()
+        func entry(_ n: Int) -> Entry? { TriageTab.allCases.flatMap { m.entries($0) }.first { $0.key == "t/r#\(n)" } }
+        guard let e1 = entry(1), let e2 = entry(2), let e3 = entry(3), let e4 = entry(4) else {
+            check(false, "timeline test entries visible (done ones reappear: updated after doneAt)"); return
+        }
+        func events(_ rows: [TimelineRow]) -> [String] { rows.compactMap { if case .event(let e) = $0 { return e.id } else { return nil } } }
+        func earlier(_ rows: [TimelineRow]) -> [Int] { rows.compactMap { if case .earlier(let n, _) = $0 { return n } else { return nil } } }
+
+        // never done: no divider, long history collapses to the latest 3 under "7 earlier events"
+        var x = m.timeline(for: e1)
+        check(x.since == nil && x.above.isEmpty && earlier(x.rows) == [7] && events(x.rows) == ["a30", "a20", "a10"] && x.collapsible, "never done: no divider, collapsed")
+        check(m.hasHidden(e1.key), "never done, long: has hidden")
+
+        // done then reappeared: the 6 events at or before doneAt behind one row above the divider, 3 new in full
+        x = m.timeline(for: e2)
+        check(x.since?.hasPrefix("New since") == true && earlier(x.above) == [6] && events(x.above).isEmpty, "done before: earlier row above divider")
+        check(events(x.rows) == ["b40", "b30", "b20"] && earlier(x.rows).isEmpty && x.collapsible, "done before: new events in full")
+
+        // nothing newer than doneAt: no divider, the row alone
+        x = m.timeline(for: e3)
+        check(x.since == nil && earlier(x.above) == [3] && x.rows.isEmpty && x.collapsible && !x.isEmpty, "no new events: the earlier row alone")
+
+        // done before with many new events: both kinds hidden (lastSeenAt is ignored)
+        x = m.timeline(for: e4)
+        check(earlier(x.above) == [2] && earlier(x.rows) == [11] && events(x.rows) == ["d5", "d3", "d2"] && x.since != nil, "done before, many new: both rows (lastSeenAt ignored)")
+
+        // one Space expands everything for the selected entry, again collapses
+        for (e, total) in [(e1, 10), (e2, 9), (e3, 3), (e4, 16)] {
+            m.selectTab(TriageTab.allCases.first { tab in m.entries(tab).contains { $0.key == e.key } }!)
+            m.select(e.key)
+            check(m.selectedIsCollapsible, "\(e.key): Expand hint shows")
+            m.handle(.space)
+            let open = m.timeline(for: e)
+            check(earlier(open.above + open.rows).isEmpty && events(open.above).count + events(open.rows).count == total, "\(e.key): expand reveals everything")
+            check(m.selectedIsCollapsible && m.ui.expanded.contains(e.key), "\(e.key): Collapse hint shows")
+            m.handle(.space)
+            let shut = m.timeline(for: e)
+            check(!earlier(shut.above + shut.rows).isEmpty && !m.ui.expanded.contains(e.key), "\(e.key): collapses again")
+        }
+        let open3 = { () -> EntryTimeline in m.select(e3.key); m.handle(.space); defer { m.handle(.space) }; return m.timeline(for: e3) }()
+        check(events(open3.above) == ["c100", "c90", "c80"] && open3.since == nil, "no new events, expanded: earlier events dimmed above")
+
+        // snooze and un-snooze leave the split alone; undo of a done puts the divider back
+        let before2 = m.timeline(for: e2).since
+        m.select(e2.key)
+        m.handle(.delete)
+        check(m.states[e2.key]?.doneAt == DemoData.now && entry(2) == nil, "done again hides it")
+        m.handle(.undo)
+        check(m.states[e2.key]?.doneAt == t(45) && m.timeline(for: entry(2)!).since == before2, "undo of done restores the divider")
+        m.select(e2.key)
+        m.handle(.right); m.handle(.enter)
+        check(m.states[e2.key]?.doneAt == t(45), "snooze keeps doneAt")
+        m.handle(.undo)
+        check(m.timeline(for: entry(2)!).since == before2, "un-snooze: same divider")
+
+        // short history, never done: everything, nothing hidden
+        let short = Item(repo: "t/r", number: 9, title: "S", url: "https://github.com/t/r/pull/9", author: "x", updatedAt: t(1),
+                         requestedUsers: [DemoData.viewer], reviewRequests: [ReviewRequest(user: DemoData.viewer, at: t(5))])
+        let m2 = PanelModel(source: DemoDataSource(), store: InMemoryStore(), hide: demoHide, options: { demoSnoozeOptions(now: $0) }, clock: { DemoData.now })
+        m2.apply(PanelData(snapshot: Snapshot(viewer: DemoData.viewer, items: [short], mentions: [], teamMembers: [:], fetchedAt: DemoData.now),
+                           timelines: ["t/r#9": evs("s", [60, 50, 40, 30, 20, 10])]))
+        m2.panelDidOpen()
+        if let e = m2.entries(m2.ui.tab).first {
+            let y = m2.timeline(for: e)
+            check(y.since == nil && y.above.isEmpty && events(y.rows).count == 6 && !y.collapsible && !m2.selectedIsCollapsible, "6 events never done: all shown, no hint")
+        } else { check(false, "short entry visible") }
+    }
+
+    /// Before the first load: "Syncing…", no all-done, no count; a failed first load says so and that it retries.
+    private static func syncing() {
+        let m = DemoData.makeModel()
+        var counts: [Int] = []
+        m.onCountChange = { counts.append($0) }
+        m.panelDidOpen()
+        check(m.isSyncing && !m.isAllClear && m.totalCount == 0 && counts.isEmpty && !m.lastLoadFailed, "first sync: syncing, not all done, no count")
+        m.finishLoad(.failure(LoadFailure(message: "gh: offline")))
+        check(m.isSyncing && !m.isAllClear && m.lastLoadFailed && (m.errorText ?? "").contains("retrying"), "failed first load: error line that retries, not all done")
+        m.apply(DemoData.panelData)
+        check(!m.isSyncing && !m.lastLoadFailed && m.errorText == nil && counts.last == m.totalCount && m.totalCount > 0, "after the first load: entries and count")
+        m.finishLoad(.failure(LoadFailure(message: "gh: offline")))
+        check(!m.isSyncing && (m.errorText ?? "").contains("showing data from"), "a later failure keeps the data")
     }
 }

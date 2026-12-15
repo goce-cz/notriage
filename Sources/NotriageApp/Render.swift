@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 import NotriageCore
 
-/// `--render <file.png> [--live] [--tab <name>] [--dark|--light] [--snoozing N] [--done-pending] [--drag DX] [--select N] [--expand] [--toast <text>] [--delete N] [--done-tab] [--all-done]`
+/// `--render <file.png> [--live] [--tab <name>] [--dark|--light] [--snoozing N] [--done-pending] [--drag DX] [--select N] [--expand] [--toast <text>] [--delete N] [--done-tab] [--all-done] [--syncing] [--sync-failed]`
 /// Renders the panel with demo data (or live data with --live) offscreen to a PNG (2x), so the look can be checked without a screen.
 @MainActor
 enum Renderer {
@@ -12,7 +12,7 @@ enum Renderer {
             return args[i + 1]
         }
         guard let out = value("--render") else {
-            FileHandle.standardError.write(Data("usage: --render <file.png> [--tab name] [--dark|--light] [--snoozing N] [--done-pending] [--drag DX] [--select N] [--expand] [--toast text] [--delete N] [--done-tab] [--all-done]\n".utf8))
+            FileHandle.standardError.write(Data("usage: --render <file.png> [--tab name] [--dark|--light] [--snoozing N] [--done-pending] [--drag DX] [--select N] [--expand] [--toast text] [--delete N] [--done-tab] [--all-done] [--syncing] [--sync-failed]\n".utf8))
             return 2
         }
         let model: PanelModel
@@ -29,7 +29,12 @@ enum Renderer {
             }
         } else {
             model = DemoData.makeModel()
-            model.apply(DemoData.panelData)
+            // --syncing: before the first load; --sync-failed: the first load failed.
+            if args.contains("--sync-failed") {
+                model.finishLoad(.failure(LoadFailure(message: "gh: could not reach api.github.com")))
+            } else if !args.contains("--syncing") {
+                model.apply(DemoData.panelData)
+            }
         }
         model.panelDidOpen()
         if let name = value("--tab") {
@@ -89,7 +94,7 @@ enum Renderer {
 }
 
 extension DemoData {
-    /// Demo mode: in-memory state seeded with the demo's last-seen times, the local hide rule and option list, a fixed clock.
+    /// Demo mode: in-memory state seeded with the demo's earlier dones, the local hide rule and option list, a fixed clock.
     @MainActor static func makeModel() -> PanelModel {
         let store = InMemoryStore()
         for s in states { try? store.put(s) }

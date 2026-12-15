@@ -71,16 +71,13 @@ enum DemoData {
         return Snapshot(viewer: viewer, items: items, mentions: mentions, teamMembers: members, fetchedAt: now)
     }
 
-    /// What the user had seen before, so the "New since ..." dividers match the mock.
+    /// The demo's starting state. Two entries were marked done before and came back with new activity, so their
+    /// timelines split at the done ("New since Mon 16:40" as in the mock, and one with a single earlier event);
+    /// every other entry was never marked done and shows its whole history.
     static var states: [ItemState] {
         [
-            ItemState(key: "acme/web#1482", lastSeenAt: at(1, "16:40")),
-            ItemState(key: "acme/api#902", lastSeenAt: at(4, "15:00")),
-            ItemState(key: "acme/api#897", lastSeenAt: at(0, "09:00")),
-            ItemState(key: "acme/web#1475", lastSeenAt: at(0, "11:30")),
-            ItemState(key: "acme/api#889", lastSeenAt: at(1, "17:20")),
-            ItemState(key: "acme/api#861", lastSeenAt: at(4, "15:00")),
-            ItemState(key: "acme/api#911", lastSeenAt: at(1, "15:00")),
+            ItemState(key: "acme/web#1482", doneAt: at(1, "16:40")),
+            ItemState(key: "acme/api#897", doneAt: at(0, "09:00")),
         ]
     }
 

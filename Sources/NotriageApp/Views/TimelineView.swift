@@ -2,7 +2,8 @@ import AppKit
 import SwiftUI
 import NotriageCore
 
-/// An entry's new events: "New since" divider, then rows with a rail, icons or avatars, and times on the right.
+/// An entry's timeline: what happened up to the last done (an "earlier events" row, or those events dimmed),
+/// the "New since" divider, then the rows after it; a rail, icons or avatars, and times on the right.
 struct TimelineView: View {
     let timeline: EntryTimeline
     let format: TimeFormat
@@ -12,7 +13,7 @@ struct TimelineView: View {
     /// The time column is as wide as its widest label, so all bubbles of one timeline line up (a CSS grid column in the mock).
     private var timeWidth: CGFloat {
         let font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular)
-        let widths = timeline.rows.compactMap { row -> CGFloat? in
+        let widths = (timeline.above + timeline.rows).compactMap { row -> CGFloat? in
             guard case .event(let e) = row else { return nil }
             return (format.clock(e.at) as NSString).size(withAttributes: [.font: font]).width
         }
@@ -22,14 +23,25 @@ struct TimelineView: View {
     var body: some View {
         let width = timeWidth
         VStack(alignment: .leading, spacing: 0) {
+            if !timeline.above.isEmpty {
+                rows(timeline.above, width: width, dimmed: true)
+                    .padding(.bottom, timeline.since != nil || !timeline.rows.isEmpty ? 12 : 0)
+            }
             if let since = timeline.since { SinceDivider(label: since).padding(.bottom, 8) }
-            ForEach(Array(timeline.rows.enumerated()), id: \.element.id) { i, row in
-                let isLast = i == timeline.rows.count - 1
+            rows(timeline.rows, width: width, dimmed: false)
+        }
+    }
+
+    /// `dimmed`: events from before the last done, shown on request; the "earlier events" row itself stays as is.
+    private func rows(_ list: [TimelineRow], width: CGFloat, dimmed: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(list.enumerated()), id: \.element.id) { i, row in
+                let isLast = i == list.count - 1
                 switch row {
                 case .event(let e) where e.kind == .comment:
-                    CommentRow(event: e, time: format.clock(e.at), timeWidth: width, isLast: isLast)
+                    CommentRow(event: e, time: format.clock(e.at), timeWidth: width, isLast: isLast).opacity(dimmed ? 0.5 : 1)
                 case .event(let e):
-                    EventRow(event: e, time: format.clock(e.at), timeWidth: width, isLast: isLast)
+                    EventRow(event: e, time: format.clock(e.at), timeWidth: width, isLast: isLast).opacity(dimmed ? 0.5 : 1)
                 case .earlier(_, let label):
                     EarlierRow(label: label, isLast: isLast).onTapGesture(perform: onToggleEarlier)
                 }

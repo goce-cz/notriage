@@ -10,16 +10,20 @@ enum TimelineRow: Identifiable {
     var id: String {
         switch self {
         case .event(let e): return e.id
-        case .earlier: return "earlier"
+        case .earlier(let n, let label): return "earlier \(n) \(label)"
         }
     }
 }
 
-/// The timeline part of an entry: the "New since" label and the rows to draw.
+/// The timeline part of an entry as drawn, top to bottom: `above` (what happened up to the last done: an
+/// "N earlier events" row, or those events dimmed once expanded), the "New since" divider, then `rows`.
 struct EntryTimeline {
+    var above: [TimelineRow] = []
     var since: String?
     var rows: [TimelineRow]
+    /// Something is hidden, or was hidden and is now shown: Space or a click toggles it.
     var collapsible: Bool
+    var isEmpty: Bool { above.isEmpty && rows.isEmpty }
 }
 
 /// The panel's state: data, what is hidden, selection, snooze step, toast and undo.
@@ -69,7 +73,6 @@ final class PanelModel {
         var selected: String?
     }
     private var undoStack: [UndoStep] = []
-    private var shownTabs: Set<TriageTab> = []
 
     @ObservationIgnored private let store: StateStore
     @ObservationIgnored private let source: PanelDataSource
@@ -103,6 +106,12 @@ final class PanelModel {
 
     /// Every tab is empty (after a load): the panel shows the global "All done" state instead of the per-tab one.
     var isAllClear: Bool { data != nil && totalCount == 0 }
+
+    /// No data yet (the first load is running, or failed and will be retried): the panel shows a quiet
+    /// "Syncing…" state instead of "All done" or "Nothing here", and the menu bar shows no count.
+    var isSyncing: Bool { data == nil }
+    /// The last load failed (with no data yet, the panel says so instead of "Syncing…").
+    private(set) var lastLoadFailed = false
 
     /// The bottom bar offers "⇧⌫ All done" only when it saves keystrokes: 2 or more entries, the card at rest.
     static func showsTabDoneHint(count: Int, slide: Int) -> Bool { count >= 2 && slide == 0 }
@@ -140,29 +149,57 @@ final class PanelModel {
     /// Toast after a bulk done: "5 marked done", "1 marked done", "12 marked done in all tabs".
     static func batchToast(count: Int, allTabs: Bool) -> String { "\(count) marked done" + (allTabs ? " in all tabs" : "") }
 
+    /// An entry's events split at its last done: `old` at or before `doneAt`, `new` after it.
+    /// Never marked done: everything is `new` and `doneAt` is nil. Snoozing plays no part.
+    private func split(_ key: String) -> (old: [TimelineEvent], new: [TimelineEvent], doneAt: Date?) {
+        let all = data?.timelines[key] ?? []
+        guard let doneAt = states[key]?.doneAt else { return ([], all, nil) }
+        return (all.filter { $0.at <= doneAt }, events(all, since: doneAt), doneAt)
+    }
+
+    /// Whether the entry has anything not shown while collapsed: events up to its last done, or a long run of events.
+    func hasHidden(_ key: String) -> Bool {
+        let (old, new, _) = split(key)
+        return !old.isEmpty || new.count > Self.collapseAbove
+    }
+
+    /// The display rule:
+    /// - never marked done: the whole history, no divider; more than `collapseAbove` events show the latest
+    ///   `keepLatest` under an "N earlier events" row;
+    /// - marked done before: events after `doneAt` under a "New since <doneAt>" divider (collapsing by the same rule),
+    ///   and above it an "N earlier events" row for the events up to `doneAt`. With nothing after `doneAt`,
+    ///   that row alone (no divider).
+    /// - expanded (one flag per entry, Space or a click): every event; those up to `doneAt` dimmed above the divider.
     func timeline(for entry: Entry) -> EntryTimeline {
-        let all = data?.timelines[entry.key] ?? []
-        let seen = states[entry.key]?.lastSeenAt
-        let new = events(all, since: seen)
+        let (old, new, doneAt) = split(entry.key)
         let fmt = timeFormat
-        let since = (seen != nil && !new.isEmpty) ? seen.map { "New since \(fmt.clock($0))" } : nil
-        guard new.count > Self.collapseAbove else { return EntryTimeline(since: since, rows: new.map { .event($0) }, collapsible: false) }
-        if ui.expanded.contains(entry.key) { return EntryTimeline(since: since, rows: new.map { .event($0) }, collapsible: true) }
-        let hidden = new.dropLast(Self.keepLatest)
-        let label: String
-        if let first = hidden.first, let last = hidden.last {
-            label = "\(hidden.count) earlier events · \(fmt.clock(first.at, todayWord: true)) to \(fmt.clock(last.at, todayWord: true))"
-        } else {
-            label = "\(hidden.count) earlier events"
+        let since = (doneAt != nil && !new.isEmpty) ? doneAt.map { "New since \(fmt.clock($0))" } : nil
+        let collapsible = !old.isEmpty || new.count > Self.collapseAbove
+        if ui.expanded.contains(entry.key) && collapsible {
+            return EntryTimeline(above: old.map { .event($0) }, since: since, rows: new.map { .event($0) }, collapsible: true)
         }
-        return EntryTimeline(since: since, rows: [.earlier(count: hidden.count, label: label)] + new.suffix(Self.keepLatest).map { .event($0) }, collapsible: true)
+        let above: [TimelineRow] = old.isEmpty ? [] : [Self.earlierRow(old, fmt)]
+        guard new.count > Self.collapseAbove else {
+            return EntryTimeline(above: above, since: since, rows: new.map { .event($0) }, collapsible: collapsible)
+        }
+        let hidden = Array(new.dropLast(Self.keepLatest))
+        return EntryTimeline(above: above, since: since,
+                             rows: [Self.earlierRow(hidden, fmt)] + new.suffix(Self.keepLatest).map { .event($0) }, collapsible: true)
+    }
+
+    /// "4 earlier events · Mon 11:02 to today 11:50", "1 earlier event · 3 Dec".
+    private static func earlierRow(_ hidden: [TimelineEvent], _ fmt: TimeFormat) -> TimelineRow {
+        var label = hidden.count == 1 ? "1 earlier event" : "\(hidden.count) earlier events"
+        if let first = hidden.first, let last = hidden.last {
+            let a = fmt.clock(first.at, todayWord: true), b = fmt.clock(last.at, todayWord: true)
+            label += a == b ? " · \(a)" : " · \(a) to \(b)"
+        }
+        return .earlier(count: hidden.count, label: label)
     }
 
     var navContext: NavContext {
         var collapsible = Set<String>()
-        for e in entries(ui.tab) where events(data?.timelines[e.key] ?? [], since: states[e.key]?.lastSeenAt).count > Self.collapseAbove {
-            collapsible.insert(e.key)
-        }
+        for e in entries(ui.tab) where hasHidden(e.key) { collapsible.insert(e.key) }
         return NavContext(entries: visible.mapValues { $0.map(\.key) }, optionCount: options.count, collapsible: collapsible)
     }
 
@@ -182,21 +219,28 @@ final class PanelModel {
         }
     }
 
-    private func finishLoad(_ outcome: Result<PanelData, LoadFailure>) {
+    /// Internal (not private) so the self check can feed it an outcome.
+    func finishLoad(_ outcome: Result<PanelData, LoadFailure>) {
         isLoading = false
         switch outcome {
         case .success(let d):
+            lastLoadFailed = false
             apply(d)
             NSLog("Notriage: loaded %d items, %d entries shown", d.snapshot.items.count, totalCount)
         case .failure(let f):
             NSLog("Notriage: refresh failed: %@", f.message)
-            let when = loadedAt.map { " · showing data from \(timeFormat.clock($0))" } ?? ""
-            errorText = "Could not refresh: \(f.message)\(when)"
+            lastLoadFailed = true
+            if let loadedAt {
+                errorText = "Could not refresh: \(f.message) · showing data from \(timeFormat.clock(loadedAt))"
+            } else {
+                errorText = "Could not load from GitHub: \(f.message) · retrying automatically"
+            }
         }
     }
 
     /// Takes new data (synchronously; used by refresh, the demo renderer and the self check).
     func apply(_ newData: PanelData) {
+        lastLoadFailed = false
         data = newData
         loadedAt = clock()
         errorText = nil
@@ -219,24 +263,14 @@ final class PanelModel {
         ui = KeyReducer.normalized(ui, navContext)
         ui.slide = 0
         drag = nil
-        shownTabs = [ui.tab]
     }
 
-    /// Everything that was in front of the user counts as seen.
+    /// Closing writes nothing: what counts as new is decided by Done alone.
     func panelDidClose() {
         guard isOpen else { return }
         isOpen = false
         ui.slide = 0
         drag = nil
-        let now = clock()
-        for tab in shownTabs {
-            for e in entries(tab) {
-                var s = states[e.key] ?? ItemState(key: e.key)
-                s.lastSeenAt = now
-                write(s)
-            }
-        }
-        shownTabs = []
         ui.expanded = []
         recompute()
     }
@@ -253,7 +287,6 @@ final class PanelModel {
         let before = KeyReducer.normalized(ui, navContext)
         let (next, effect) = KeyReducer.reduce(ui, key, navContext)
         ui = next
-        shownTabs.insert(ui.tab)
         if ui.slide != 0 { toast = nil }
         if let effect { perform(effect, before: before) }
     }
@@ -331,7 +364,6 @@ final class PanelModel {
         ui.tab = tab
         ui.selected = nil
         ui = KeyReducer.normalized(ui, navContext)
-        shownTabs.insert(tab)
     }
 
     /// The menu bar item's "Mark Tab Done" / "Mark Everything Done": the same path as the keys.
@@ -391,11 +423,9 @@ final class PanelModel {
                 ui.tab = tab
                 ui.selected = step.selected
                 ui = KeyReducer.normalized(ui, navContext)
-                shownTabs.insert(tab)
             } else if let key = step.states.first?.key, let tab = TriageTab.allCases.first(where: { entries($0).contains { $0.key == key } }) {
                 ui.tab = tab
                 ui.selected = key
-                shownTabs.insert(tab)
             }
             show(step.states.count > 1 ? "\(step.states.count) restored" : "Restored", canUndo: false)
         case .close:

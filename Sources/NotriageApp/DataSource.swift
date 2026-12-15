@@ -36,12 +36,13 @@ struct LiveDataSource: PanelDataSource {
 /// Removes snoozed / done entries from the tabs. Live mode uses applyState from NotriageCore.
 typealias HideFunction = ([TriageTab: [Entry]], Snapshot, [String: ItemState], Date) -> [TriageTab: [Entry]]
 
-/// Demo stand-in for applyState: an entry is hidden while snoozed or once done; no wake rules.
+/// Demo stand-in for applyState: an entry is hidden while snoozed, or once done until it is updated after the done
+/// (as applyState's default); no wake rules.
 func demoHide(_ tabs: [TriageTab: [Entry]], _ snapshot: Snapshot, _ states: [String: ItemState], _ now: Date) -> [TriageTab: [Entry]] {
     tabs.mapValues { entries in
         entries.filter { e in
             guard let s = states[e.key] else { return true }
-            if s.doneAt != nil { return false }
+            if let doneAt = s.doneAt, e.updatedAt <= doneAt { return false }
             if let until = s.snoozedUntil, until > now { return false }
             return true
         }

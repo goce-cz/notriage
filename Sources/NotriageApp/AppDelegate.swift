@@ -71,6 +71,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         setUpStatusItem()
         setUpPanel()
+        startEscWatch()
         model.onOpenURL = { [weak self] url in
             guard let u = URL(string: url) else { return }
             NSWorkspace.shared.open(u)
@@ -232,7 +233,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         return min(720, screen - 40)
     }
 
+    // MARK: - Esc during a pointer drag
+
+    /// While the mouse button is held, key presses are queued behind the drag and only arrive after release, so Esc
+    /// cannot cancel a drag through the normal key path. This timer reads the Esc key's state directly instead.
+    private var escWatch: Timer?
+    /// When a drag was cancelled by the watcher: the Esc press that did it is still queued and must not close the panel.
+    private var escCancelledDragAt: TimeInterval?
+
+    private func startEscWatch() {
+        let t = Timer(timeInterval: 0.04, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, let d = self.model.drag, !d.cancelled else { return }
+                guard CGEventSource.keyState(.combinedSessionState, key: 53) else { return }
+                self.model.cancelDrag()
+                self.escCancelledDragAt = ProcessInfo.processInfo.systemUptime
+            }
+        }
+        RunLoop.main.add(t, forMode: .common)
+        escWatch = t
+    }
+
     private func handleKey(_ event: NSEvent) -> Bool {
+        // Swallow the queued Esc (pressed before the watcher saw it) that already cancelled a drag, and its repeats.
+        if event.keyCode == 53, let at = escCancelledDragAt {
+            if event.timestamp <= at + 0.1 || event.isARepeat { return true }
+            escCancelledDragAt = nil
+        }
         let flags = event.modifierFlags
         guard let action = KeyAction.from(keyCode: event.keyCode, characters: event.charactersIgnoringModifiers,
                                           command: flags.contains(.command), control: flags.contains(.control),

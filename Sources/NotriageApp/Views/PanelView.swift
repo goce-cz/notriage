@@ -55,7 +55,9 @@ struct PanelView: View {
         let entries = model.entries(model.ui.tab)
         let format = model.timeFormat
         VStack(spacing: 2) {
-            if model.isAllClear {
+            if model.isSyncing {
+                SyncingState(failed: model.lastLoadFailed && !model.isLoading, spinner: scrolls)
+            } else if model.isAllClear {
                 AllDoneState(nextLine: model.nextWakeLine)
             } else if entries.isEmpty {
                 EmptyState()
@@ -118,6 +120,22 @@ struct EmptyState: View {
     }
 }
 
+/// Before the first load has finished: a quiet line (no "All done", no "Nothing here").
+/// After a failed first load the error line below says what went wrong and that it retries.
+struct SyncingState: View {
+    var failed = false
+    /// The spinner is an AppKit control that offscreen rendering cannot draw (it shows a "not supported" sign there).
+    var spinner = true
+    @Environment(\.palette) private var p
+    var body: some View {
+        HStack(spacing: 8) {
+            if !failed && spinner { ProgressView().controlSize(.small) }
+            Text(failed ? "Not synced yet" : "Syncing…").font(.system(size: 13)).foregroundStyle(p.t2)
+        }
+        .frame(maxWidth: .infinity).padding(.vertical, 40).padding(.horizontal, 16)
+    }
+}
+
 /// Every tab is empty: a calm line, and when the next snoozed entry comes back.
 struct AllDoneState: View {
     var nextLine: String?
@@ -165,7 +183,7 @@ struct TabBar: View {
                 .onTapGesture { model.selectTab(tab) }
             }
             Spacer(minLength: 0)
-            if model.isLoading { ProgressView().controlSize(.mini).padding(.trailing, 6) }
+            if model.isLoading && !model.isSyncing { ProgressView().controlSize(.mini).padding(.trailing, 6) }
         }
         .padding(.vertical, 8).padding(.horizontal, 10)
         .overlay(alignment: .bottom) { Rectangle().fill(p.line).frame(height: 1) }

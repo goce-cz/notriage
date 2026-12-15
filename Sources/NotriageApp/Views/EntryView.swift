@@ -165,7 +165,7 @@ struct EntryRow: View {
                 }
                 Text("\(entry.reason) · \(entry.ref)").font(.system(size: 13)).foregroundStyle(p.t2)
                     .fixedSize(horizontal: false, vertical: true)
-                if !timeline.rows.isEmpty {
+                if !timeline.isEmpty {
                     TimelineView(timeline: timeline, format: format, onToggleEarlier: onToggleEarlier).padding(.top, 10)
                 }
             }
