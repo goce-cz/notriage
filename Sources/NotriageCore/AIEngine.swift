@@ -22,6 +22,10 @@ public func cachedInsights(for input: AIInput) -> AIInsights? {
 ///   result (or its error) instead of starting a second process.
 /// - Failures are remembered per key for `failureBackoff` seconds and rethrown without a new process,
 ///   so a broken setup does not spawn a CLI every sync. `generate(_:force: true)` skips that.
+/// - Banner text: the new events of a sync are in the message but NOT in the key (else every sync after one with
+///   events would miss the cache although nothing else changed). Instead the result records the event set it was asked
+///   for (`bannerFor`), and while a sync has new events a cached result counts only if it was made for exactly that
+///   set, so a sync with new events always gets a fresh answer. A sync without events takes any result for its key.
 /// - Continuity: the most recent cached result (any key) is sent along as "previous insights", filtered
 ///   to visible entries. It is not part of the key.
 public final class AIEngine: @unchecked Sendable {
@@ -54,7 +58,12 @@ public final class AIEngine: @unchecked Sendable {
 
     public func cached(for input: AIInput) -> AIInsights? {
         guard let prompt = buildAIPrompt(input) else { return .empty }
-        return cache.get(prompt.cacheKey)
+        return cache.get(prompt.cacheKey).flatMap { Self.usable($0, for: prompt) ? $0 : nil }
+    }
+
+    /// A cached result serves `prompt` unless the prompt has new events the result was not written for.
+    static func usable(_ hit: AIInsights, for prompt: AIPrompt) -> Bool {
+        prompt.bannerSignature.isEmpty || hit.bannerFor == prompt.bannerSignature
     }
 
     public func generate(_ input: AIInput, force: Bool = false) throws -> AIInsights {
@@ -63,7 +72,7 @@ public final class AIEngine: @unchecked Sendable {
 
         cond.lock()
         while inFlight.contains(key) { cond.wait() }
-        if let hit = cache.get(key) { cond.unlock(); return hit }
+        if let hit = cache.get(key), Self.usable(hit, for: prompt) { cond.unlock(); return hit }
         if !force, let f = failures[key], now().timeIntervalSince(f.at) < failureBackoff { cond.unlock(); throw f.error }
         inFlight.insert(key)
         cond.unlock()

@@ -44,6 +44,17 @@ struct Banner: Equatable {
         let tab = TriageTab.allCases.first { tabs.contains($0) } ?? first.tab
         return Banner(identifier: summaryIdentifier, title: "Notriage", subtitle: "", body: body, key: nil, tab: tab)
     }
+
+    /// The same banner (identifier, click target) with the model's text when given.
+    static func make(_ events: [NotableEvent], ai: AIBanner?) -> Banner? {
+        guard var b = make(events) else { return nil }
+        if let ai {
+            b.title = ai.title
+            b.subtitle = ""
+            b.body = ai.body
+        }
+        return b
+    }
 }
 
 enum NotificationAuthorization: Equatable {
@@ -65,11 +76,24 @@ protocol BannerCenter: AnyObject {
 /// - Banners off: nothing is posted and no permission is asked. Turning them on asks for permission (once the system
 ///   has an answer it does not ask again); launching with them on only reads the current permission.
 /// - Without a bundle (the bare `.build/debug/NotriageApp`) there is no notification centre: a log line, nothing else.
+/// - AI banner text (`aiBanners`): a sync with new events waits for the model's answer, at most `gate.timeout`, then
+///   posts its text or the fixed wording, once (see `BannerGate`).
 @MainActor
 final class Notifier {
     private let center: BannerCenter?
     private let isDemo: Bool
     private(set) var enabled: Bool
+    /// The model writes the banner text (`Settings.aiWritesBanners`).
+    private(set) var aiBanners: Bool
+    private(set) var gate: BannerGate
+    /// The time, and "call this after so many seconds" (live: a main-actor task; the self check: a fake clock).
+    var clock: () -> Date = Date.init
+    var after: (TimeInterval, @escaping @MainActor () -> Void) -> Void = { delay, f in
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: UInt64(max(delay, 0) * 1_000_000_000))
+            f()
+        }
+    }
     private(set) var authorization: NotificationAuthorization?
     private(set) var baseline: NotableBaseline?
     /// What was posted last (for the self check and logs).
@@ -79,10 +103,12 @@ final class Notifier {
     /// Called whenever `status` may have changed.
     var onStatusChange: (String) -> Void = { _ in }
 
-    init(center: BannerCenter?, enabled: Bool, demo: Bool) {
+    init(center: BannerCenter?, enabled: Bool, demo: Bool, aiBanners: Bool = false, timeout: TimeInterval = 20) {
         self.center = center
         self.enabled = enabled
         self.isDemo = demo
+        self.aiBanners = aiBanners
+        self.gate = BannerGate(timeout: timeout)
         if center == nil && enabled && !demo { NSLog("Notriage: banners are on, but notifications need the app bundle (run build/Notriage.app)") }
         if enabled { readAuthorization() }
     }
@@ -103,6 +129,7 @@ final class Notifier {
     func setEnabled(_ on: Bool) {
         guard on != enabled else { return }
         enabled = on
+        if !on { gate.drop() }
         if on, !isDemo, let center {
             center.requestAuthorization { granted, error in
                 DispatchQueue.main.async {
@@ -129,16 +156,52 @@ final class Notifier {
         }
     }
 
-    /// After every successful load: compute what is new, post at most one banner.
-    func loaded(_ data: PanelData, shown: [TriageTab: [Entry]]) {
+    /// AI banner text turned on or off. Off while waiting: the fixed wording now.
+    func setAIBanners(_ on: Bool) {
+        guard on != aiBanners else { return }
+        aiBanners = on
+        if !on, let a = gate.flush() { perform([a]) }
+    }
+
+    /// Whether a banner would be posted at all now.
+    private var canPost: Bool { enabled && !isDemo && center != nil && authorization != .denied }
+
+    /// After every successful load: compute what is new and post at most one banner for it, now or (AI banner text)
+    /// once the model answered or the time is up. Returns the events the model should write about ([] when nothing
+    /// will be posted or the fixed wording is used).
+    @discardableResult
+    func loaded(_ data: PanelData, shown: [TriageTab: [Entry]]) -> [NotableEvent] {
         let (events, next) = notableEvents(previous: baseline, snapshot: data.snapshot, visible: shown, timelines: data.timelines)
         baseline = next
-        guard enabled, !isDemo, let banner = Banner.make(events) else { return }
-        guard let center else { return }
-        if authorization == .denied { return }
-        lastPosted = banner
-        center.post(banner) { error in
-            if let error { NSLog("Notriage: could not post a banner: %@", error) }
+        guard canPost else { return [] }
+        let wait = aiBanners
+        perform(gate.synced(events, waitForAI: wait, now: clock()))
+        return wait ? events : []
+    }
+
+    /// A generation ended (`result` nil: it failed), asked about the events with this signature.
+    func aiAnswered(_ result: AIInsights?, asked: [String]) {
+        if let a = gate.answered(result, asked: asked) { perform([a]) }
+    }
+
+    /// The deadline may have passed.
+    func tick() {
+        if let a = gate.tick(now: clock()) { perform([a]) }
+    }
+
+    private func perform(_ actions: [BannerGate.Action]) {
+        for action in actions {
+            switch action {
+            case .wake(let at):
+                after(at.timeIntervalSince(clock())) { [weak self] in self?.tick() }
+            case .post(let events, let ai):
+                guard canPost, let center, let banner = Banner.make(events, ai: ai) else { continue }
+                lastPosted = banner
+                if ai != nil { NSLog("Notriage: posting the AI-written banner") }
+                center.post(banner) { error in
+                    if let error { NSLog("Notriage: could not post a banner: %@", error) }
+                }
+            }
         }
     }
 

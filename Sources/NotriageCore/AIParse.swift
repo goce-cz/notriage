@@ -28,6 +28,10 @@ func parseModelOutput(_ text: String) throws -> RawInsights {
             raw.summaries = stringMap(v, valueField: ["summary", "text"])
         case "setaside":
             raw.setAside = stringMap(v, valueField: ["reason", "text"])
+        case "banner", "notification":
+            if let d = v as? [String: Any] {
+                raw.banner = (d["title"] as? String ?? "", d["body"] as? String ?? "")
+            }
         default:
             continue
         }
@@ -39,8 +43,10 @@ struct RawInsights: Equatable {
     var startHere: [StartHereLine] = []
     var summaries: [(String, String)] = []
     var setAside: [(String, String)] = []
+    /// Title and body as written (uncleaned).
+    var banner: (title: String, body: String)?
     static func == (a: RawInsights, b: RawInsights) -> Bool {
-        a.startHere == b.startHere && a.summaries.map { $0.0 + "\u{0}" + $0.1 } == b.summaries.map { $0.0 + "\u{0}" + $0.1 }
+        a.banner?.title == b.banner?.title && a.banner?.body == b.banner?.body && a.startHere == b.startHere && a.summaries.map { $0.0 + "\u{0}" + $0.1 } == b.summaries.map { $0.0 + "\u{0}" + $0.1 }
             && a.setAside.map { $0.0 + "\u{0}" + $0.1 } == b.setAside.map { $0.0 + "\u{0}" + $0.1 }
     }
 }
@@ -153,5 +159,42 @@ func applyGuardRails(_ raw: RawInsights, prompt: AIPrompt, generatedAt: Date) ->
             setAside[k] = reason
         }
     }
-    return AIInsights(startHere: lines, entrySummaries: summaries, setAside: setAside, generatedAt: generatedAt)
+    // Banner: only when the feature is on and there were new events; cleaned and clamped; dropped when the title is
+    // empty after cleaning. `bannerFor` records which events it was asked for, so it is never used for others.
+    var banner: AIBanner?
+    if prompt.features.banner, !prompt.bannerSignature.isEmpty, let b = raw.banner {
+        let title = cleanBannerText(b.title, limit: aiBannerTitleLimit)
+        let body = cleanBannerText(b.body, limit: aiBannerBodyLimit)
+        if !title.isEmpty { banner = AIBanner(title: title, body: body) }
+    }
+    return AIInsights(startHere: lines, entrySummaries: summaries, setAside: setAside, generatedAt: generatedAt,
+                      banner: banner, bannerFor: prompt.features.banner ? prompt.bannerSignature : nil)
+}
+
+/// Model-written notification text made safe to show: one line, no control or invisible format characters (newlines,
+/// bidi overrides, zero-width), no Markdown emphasis or code marks, no list or heading marker, no wrapping quotes,
+/// whitespace collapsed, cut to `limit` characters at a word boundary with an ellipsis.
+func cleanBannerText(_ s: String, limit: Int) -> String {
+    var scalars = String.UnicodeScalarView()
+    for u in s.unicodeScalars {
+        switch u.properties.generalCategory {
+        case .control, .lineSeparator, .paragraphSeparator: scalars.append(" ")
+        case .format: continue
+        default: scalars.append(u)
+        }
+    }
+    var t = String(scalars)
+    for mark in ["**", "__", "`", "~~"] { t = t.replacingOccurrences(of: mark, with: "") }
+    t = t.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+    t = t.replacingOccurrences(of: "^(#{1,6}|[-*•])\\s+", with: "", options: .regularExpression)
+    let quotes = CharacterSet(charactersIn: "\"'\u{201C}\u{201D}\u{2018}\u{2019}")
+    if let f = t.unicodeScalars.first, let l = t.unicodeScalars.last, t.count >= 2, quotes.contains(f), quotes.contains(l) {
+        t = String(t.dropFirst().dropLast())
+    }
+    t = t.trimmingCharacters(in: .whitespaces)
+    guard t.count > limit else { return t }
+    let cut = String(t.prefix(limit - 1))
+    let atWord = cut.lastIndex(of: " ").map { String(cut[..<$0]) } ?? cut
+    let base = atWord.count >= limit / 2 ? atWord : cut
+    return base.trimmingCharacters(in: CharacterSet(charactersIn: " ,.;:-\u{2013}\u{2014}")) + "\u{2026}"
 }

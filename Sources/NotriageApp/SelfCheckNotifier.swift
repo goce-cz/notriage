@@ -21,6 +21,8 @@ extension SelfCheck {
         bannerTexts()
         notifierFlow()
         bannerClick()
+        aiBannerGate()
+        aiBannerFlow()
     }
 
     private static func event(_ kind: NotableEvent.Kind, _ n: Int, actor: String? = "mkral", tab: TriageTab = .direct, excerpt: String? = nil) -> NotableEvent {
@@ -113,6 +115,160 @@ extension SelfCheck {
         m4.apply(withNewRequest(DemoData.panelData))
         check(fake.posted.count == before && demo.status == "Not shown in demo mode", "demo: never posts")
         check(LiveBannerCenter.make() == nil || Bundle.main.bundleIdentifier != nil, "live centre only with a bundle")
+    }
+
+    /// A notifier with AI banner text on a fake clock: timers are recorded, never run; time moves only when told.
+    private final class FakeTime {
+        var now = Date(timeIntervalSince1970: 1_000_000)
+        var wakes: [Date] = []
+    }
+
+    private static func aiNotifier(_ fake: FakeBannerCenter, ai: Bool = true, demo: Bool = false) -> (Notifier, FakeTime) {
+        fake.auth = .allowed
+        let time = FakeTime()
+        let n = Notifier(center: fake, enabled: true, demo: demo, aiBanners: ai, timeout: 20)
+        n.clock = { time.now }
+        n.after = { delay, _ in time.wakes.append(time.now.addingTimeInterval(delay)) }
+        return (n, time)
+    }
+
+    /// The pure gate, then the notifier around it: wait for the model, its text or the fixed wording, never twice.
+    private static func aiBannerGate() {
+        let e1 = [event(.reviewRequest(isReRequest: true), 12)]
+        let e2 = [event(.directMention, 7, actor: "lhorak", tab: .mention), event(.reviewRequest(isReRequest: false), 12)]
+        let t0 = Date(timeIntervalSince1970: 1_000_000)
+        let ai = AIBanner(title: "Re-review mkral's retry fix", body: "He addressed both points.")
+        func answer(_ events: [NotableEvent], at: Date = t0.addingTimeInterval(5), banner: AIBanner? = ai) -> AIInsights {
+            AIInsights(generatedAt: at, banner: banner, bannerFor: bannerSignature(events))
+        }
+        check(bannerSignature(e2) == bannerSignature(e2.reversed()) && bannerSignature(e1) != bannerSignature(e2), "gate: the event set is order-free and exact")
+
+        var g = BannerGate(timeout: 20)
+        check(g.synced([], waitForAI: true, now: t0).isEmpty && g.pending == nil, "gate: no events, nothing")
+        check(g.synced(e1, waitForAI: false, now: t0) == [.post(e1, nil)] && g.pending == nil, "gate: AI text off, the fixed wording at once")
+        check(g.synced(e1, waitForAI: true, now: t0) == [.wake(at: t0.addingTimeInterval(20))], "gate: AI text on, waits 20 s")
+        check(g.tick(now: t0.addingTimeInterval(19)) == nil, "gate: not before the deadline")
+        check(g.answered(answer(e2), asked: bannerSignature(e2)) == nil, "gate: an answer about other events is ignored")
+        check(g.answered(answer(e1), asked: bannerSignature(e1)) == .post(e1, ai), "gate: a matching answer posts its text")
+        check(g.answered(answer(e1), asked: bannerSignature(e1)) == nil && g.tick(now: t0.addingTimeInterval(60)) == nil, "gate: never twice")
+
+        _ = g.synced(e1, waitForAI: true, now: t0)
+        check(g.tick(now: t0.addingTimeInterval(20)) == .post(e1, nil), "gate: the deadline posts the fixed wording")
+        check(g.answered(answer(e1), asked: bannerSignature(e1)) == nil, "gate: a late answer is ignored")
+
+        _ = g.synced(e1, waitForAI: true, now: t0)
+        check(g.answered(answer(e1, banner: nil), asked: bannerSignature(e1)) == .post(e1, nil), "gate: an answer without a banner, the fixed wording now")
+        _ = g.synced(e1, waitForAI: true, now: t0)
+        check(g.answered(nil, asked: bannerSignature(e1)) == .post(e1, nil), "gate: a failure, the fixed wording now")
+        _ = g.synced(e1, waitForAI: true, now: t0)
+        check(g.answered(answer(e1, at: t0.addingTimeInterval(-60)), asked: bannerSignature(e1)) == .post(e1, nil),
+              "gate: a result made before the sync (cached) never posts its banner")
+        _ = g.synced(e1, waitForAI: true, now: t0)
+        check(g.answered(AIInsights(generatedAt: t0.addingTimeInterval(5), banner: ai, bannerFor: bannerSignature(e2)), asked: bannerSignature(e1)) == .post(e1, nil),
+              "gate: a banner written for other events is not used")
+        _ = g.synced(e1, waitForAI: true, now: t0)
+        check(g.synced(e2, waitForAI: true, now: t0.addingTimeInterval(3)) == [.post(e1, nil), .wake(at: t0.addingTimeInterval(23))],
+              "gate: newer events while waiting: the older ones get the fixed wording first")
+        check(g.flush() == .post(e2, nil) && g.flush() == nil, "gate: flush posts the waiting one once")
+        _ = g.synced(e1, waitForAI: true, now: t0)
+        g.drop()
+        check(g.pending == nil && g.tick(now: t0.addingTimeInterval(99)) == nil, "gate: drop posts nothing")
+
+        let built = Banner.make(e2, ai: ai)
+        check(built?.title == ai.title && built?.body == ai.body && built?.subtitle == "" && built?.identifier == Banner.summaryIdentifier
+              && built?.key == nil && built?.tab == .direct, "AI banner: the model's text, today's identifier and click target (several)")
+        let one = Banner.make(e1, ai: ai)
+        check(one?.identifier == Banner.identifier(for: "acme/api#12") && one?.key == "acme/api#12" && one?.title == ai.title,
+              "AI banner: one event keeps its entry as the click target")
+        check(Banner.make(e1, ai: nil) == Banner.make(e1), "no AI text: exactly today's banner")
+    }
+
+    /// The whole path with a demo model: the sync's new events go into the request, the answer posts the banner.
+    private static func aiBannerFlow() {
+        var settings = DemoData.aiSettings
+        settings.notifications.bannersEnabled = true
+        check(settings.aiWritesBanners && settings.ai.bannerText, "AI banner text is on by default with AI and banners on")
+
+        func setUp(_ settings: Settings, ai: Bool = true) -> (PanelModel, Notifier, FakeBannerCenter, FakeTime, () -> [(AIInput, InsightsRequest)]) {
+            let fake = FakeBannerCenter()
+            let (n, time) = aiNotifier(fake, ai: ai)
+            let m = DemoData.makeModel(settings: settings, insights: UncachedInsightsSource(base: DemoInsightsSource()))
+            var started: [(AIInput, InsightsRequest)] = []
+            m.startGeneration = { input, r in started.append((input, r)) }
+            m.onLoaded = { data, shown in n.loaded(data, shown: shown) }
+            m.onInsightsAnswer = { result, asked in n.aiAnswered(result, asked: asked) }
+            m.apply(DemoData.panelData)
+            if let r = started.last { m.receiveInsights(.success(DemoData.insights), for: r.1) }
+            return (m, n, fake, time, { started })
+        }
+
+        // In time: the model's banner.
+        var (m, n, fake, time, started) = setUp(settings)
+        check(started().count == 1 && started()[0].0.bannerEvents == [] && started()[0].1.asked.isEmpty && fake.posted.isEmpty,
+              "AI banner: the first sync asks with an empty event list, posts nothing")
+        m.apply(withNewRequest(DemoData.panelData))
+        check(started().count == 2, "AI banner: a sync with a new event asks the model")
+        let (input, request) = started()[1]
+        check(input.bannerEvents?.map(\.key) == ["acme/api#999"] && request.asked == bannerSignature(input.bannerEvents ?? []) && !request.asked.isEmpty,
+              "AI banner: the new event is in the input and the request")
+        check(fake.posted.isEmpty && time.wakes == [time.now.addingTimeInterval(20)], "AI banner: nothing posted yet, a wake in 20 s")
+        let text = AIBanner(title: "Review mkral's brand new PR", body: "Asked a minute ago.")
+        time.now = time.now.addingTimeInterval(4)
+        m.receiveInsights(.success(AIInsights(generatedAt: time.now, banner: text, bannerFor: request.asked)), for: request)
+        check(fake.posted.count == 1 && fake.posted[0].title == text.title && fake.posted[0].body == text.body
+              && fake.posted[0].key == "acme/api#999" && fake.posted[0].tab == .direct, "AI banner: the answer in time posts its text")
+        time.now = time.now.addingTimeInterval(30)
+        n.tick()
+        m.receiveInsights(.success(AIInsights(generatedAt: time.now, banner: text, bannerFor: request.asked)), for: request)
+        check(fake.posted.count == 1, "AI banner: the deadline and a second answer post nothing more")
+
+        // Too late: the fixed wording, then the answer is ignored.
+        (m, n, fake, time, started) = setUp(settings)
+        m.apply(withNewRequest(DemoData.panelData))
+        let late = started()[1].1
+        time.now = time.now.addingTimeInterval(20)
+        n.tick()
+        check(fake.posted.count == 1 && fake.posted[0].title == "mkral asked for your review", "AI banner: no answer in 20 s, today's banner")
+        m.receiveInsights(.success(AIInsights(generatedAt: time.now, banner: text, bannerFor: late.asked)), for: late)
+        check(fake.posted.count == 1, "AI banner: the late answer is ignored")
+
+        // Failure: the fixed wording at once.
+        (m, n, fake, time, started) = setUp(settings)
+        m.apply(withNewRequest(DemoData.panelData))
+        m.receiveInsights(.failure(FailingInsightsSource.Failure(description: "boom")), for: started()[1].1)
+        check(fake.posted.count == 1 && fake.posted[0].title == "mkral asked for your review", "AI banner: a failed generation, today's banner at once")
+
+        // Feature off (switch off, or AI off): today's banner at once, no events sent to the model.
+        var off = settings
+        off.ai.bannerText = false
+        (m, n, fake, time, started) = setUp(off, ai: off.aiWritesBanners)
+        m.apply(withNewRequest(DemoData.panelData))
+        check(fake.posted.count == 1 && fake.posted[0].title == "mkral asked for your review" && started().last?.0.bannerEvents == nil
+              && started().last?.1.asked == [], "AI banner switch off: today's banner at once, no banner task")
+        var noAI = settings
+        noAI.ai.provider = .off
+        check(!noAI.aiWritesBanners && !SettingsUI.aiBannerTextEnabled(noAI), "AI off: no banner text, the switch is disabled")
+        var noBanners = settings
+        noBanners.notifications.bannersEnabled = false
+        check(!noBanners.aiWritesBanners && !SettingsUI.aiBannerTextEnabled(noBanners) && SettingsUI.aiBannerTextEnabled(settings),
+              "banners off: no banner text, the switch is disabled")
+
+        // Turned off while waiting: today's banner at once.
+        (m, n, fake, time, started) = setUp(settings)
+        m.apply(withNewRequest(DemoData.panelData))
+        n.setAIBanners(false)
+        check(fake.posted.count == 1 && fake.posted[0].title == "mkral asked for your review", "AI banner text turned off while waiting: today's banner")
+
+        // Demo never posts.
+        let demoFake = FakeBannerCenter()
+        let (demo, _) = aiNotifier(demoFake, demo: true)
+        let dm = DemoData.makeModel(settings: settings)
+        dm.onLoaded = { data, shown in demo.loaded(data, shown: shown) }
+        dm.apply(DemoData.panelData)
+        dm.apply(withNewRequest(DemoData.panelData))
+        demo.aiAnswered(nil, asked: [])
+        demo.tick()
+        check(demoFake.posted.isEmpty, "AI banner: demo never posts")
     }
 
     private static func bannerClick() {

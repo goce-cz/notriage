@@ -256,6 +256,8 @@ enum SettingsUI {
     }
     /// The three AI features need a provider.
     static func aiFeaturesEnabled(_ ai: Settings.AI) -> Bool { ai.isEnabled }
+    /// "Write banner text" matters only while AI and banners are both on.
+    static func aiBannerTextEnabled(_ s: Settings) -> Bool { s.ai.isEnabled && s.notifications.bannersEnabled }
     /// "Show my own activity", in menu order.
     static let ownActivityChoices: [(value: Settings.OwnActivity, label: String)] = [
         (.collapsed, "As one line"), (.full, "In full"), (.hidden, "Hidden"),

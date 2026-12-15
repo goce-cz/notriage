@@ -79,14 +79,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                                insights: LiveInsightsSource(), overrules: overrules)
         }
         bannerCenter = demo ? nil : LiveBannerCenter.make()
-        notifier = Notifier(center: bannerCenter, enabled: settings.settings.notifications.bannersEnabled, demo: demo)
+        notifier = Notifier(center: bannerCenter, enabled: settings.settings.notifications.bannersEnabled, demo: demo,
+                            aiBanners: settings.settings.aiWritesBanners)
         super.init()
         settings.onChange = { [weak self] old, new in self?.settingsChanged(from: old, to: new) }
         // Set before launch finishes, so a click on a banner that launched the app is delivered.
         bannerCenter?.onClick = { [weak self] key, tab in self?.notifier.clicked(key: key, tab: tab) }
         notifier.onOpen = { [weak self] key, tab in self?.showEntry(key, tab: tab) }
         notifier.onStatusChange = { [weak self] status in self?.onNotificationStatusChange(status) }
-        if !demo { model.onLoaded = { [weak self] data, shown in self?.notifier.loaded(data, shown: shown) } }
+        if !demo {
+            model.onLoaded = { [weak self] data, shown in self?.notifier.loaded(data, shown: shown) ?? [] }
+            model.onInsightsAnswer = { [weak self] result, asked in self?.notifier.aiAnswered(result, asked: asked) }
+        }
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -121,6 +125,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if !isDemo, !model.keysWithoutTimeline(appeared).isEmpty { model.refresh() }
         if old.sync.clampedIntervalSeconds != new.sync.clampedIntervalSeconds { scheduleRefreshTimer() }
         if old.notifications.bannersEnabled != new.notifications.bannersEnabled { notifier.setEnabled(new.notifications.bannersEnabled) }
+        notifier.setAIBanners(new.aiWritesBanners)
         if old.shortcuts != new.shortcuts {
             // Unregisters the old shortcut and registers the new one now (or when recording ends, if the field is recording).
             settings.hotKey.apply(new.shortcuts.togglePanel)

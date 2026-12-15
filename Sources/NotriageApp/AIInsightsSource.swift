@@ -85,6 +85,8 @@ struct InsightsRequest: Equatable, Sendable {
     /// Every visible entry key (after snooze and done, before setting aside), sorted.
     var keys: [String]
     var ai: Settings.AI
+    /// `bannerSignature` of the new events the model is asked to write the banner for ([] for none or feature off).
+    var asked: [String] = []
 }
 
 /// A "Start here" line as shown: only its entries that are still visible.

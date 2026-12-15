@@ -185,7 +185,13 @@ final class PanelModel {
     @ObservationIgnored var onClose: () -> Void = {}
     @ObservationIgnored var onCountChange: (Int) -> Void = { _ in }
     /// After new data was applied: the data and the tabs after snooze and done (set-aside entries included). For banners.
-    @ObservationIgnored var onLoaded: (PanelData, [TriageTab: [Entry]]) -> Void = { _, _ in }
+    /// Returns the new events the model should write the banner text for ([] for none). Called before the model is asked.
+    @ObservationIgnored var onLoaded: (PanelData, [TriageTab: [Entry]]) -> [NotableEvent] = { _, _ in [] }
+    /// Every generation that ended (also one for older data), for the banner: the insights (nil: it failed) and the
+    /// signature of the new events it was asked about.
+    @ObservationIgnored var onInsightsAnswer: (AIInsights?, [String]) -> Void = { _, _ in }
+    /// The new events of the last load, as returned by `onLoaded`.
+    @ObservationIgnored private var loadEvents: [NotableEvent] = []
     /// "Configure" in the AI strip: open the settings window on the AI pane.
     @ObservationIgnored var onConfigureAI: () -> Void = {}
     /// Changes a setting from the panel (e.g. "Dismiss" on the setup line). The app routes it through the settings
@@ -407,15 +413,17 @@ final class PanelModel {
         pruneOverrules(newData.snapshot)
         loadedAt = clock()
         errorText = nil
-        recompute()
-        onLoaded(newData, unfiltered)
+        recompute(schedule: false)
+        // The new events go into the request, so they are known before the model is asked.
+        loadEvents = onLoaded(newData, unfiltered)
+        scheduleInsights()
     }
 
-    private func recompute() {
+    private func recompute(schedule: Bool = true) {
         guard let data else { visible = [:]; unfiltered = [:]; return }
         unfiltered = hide(triage(data.snapshot, settings: settings.rules), data.snapshot, states, clock(), settings, data.timelines)
         applyInsights()
-        scheduleInsights()
+        if schedule { scheduleInsights() }
     }
 
     /// The tabs as shown from `unfiltered` and the insights held (filtered to what is still visible), then the
@@ -459,14 +467,18 @@ final class PanelModel {
     var currentRequest: InsightsRequest? {
         guard settings.ai.isEnabled, data != nil else { return nil }
         let keys = Set(unfiltered.values.flatMap { $0.map(\.key) }).sorted()
-        return InsightsRequest(loadID: loadID, keys: keys, ai: settings.ai)
+        return InsightsRequest(loadID: loadID, keys: keys, ai: settings.ai, asked: bannerEvents.map(bannerSignature) ?? [])
     }
+
+    /// The banner feature as the model sees it: nil when off, else this load's new events.
+    private var bannerEvents: [NotableEvent]? { settings.aiWritesBanners ? loadEvents : nil }
 
     private func currentInput() -> AIInput? {
         guard let data else { return nil }
         var timelines: [String: [TimelineEvent]] = [:]
         for list in unfiltered.values { for e in list { timelines[e.key] = data.timelines[e.key] ?? [] } }
-        return AIInput(snapshot: data.snapshot, tabs: unfiltered, timelines: timelines, states: states, settings: settings.ai)
+        return AIInput(snapshot: data.snapshot, tabs: unfiltered, timelines: timelines, states: states, settings: settings.ai,
+                       bannerEvents: bannerEvents)
     }
 
     /// Asks for insights when what they would be about changed: at once after a load, after a short pause after a
@@ -486,6 +498,7 @@ final class PanelModel {
         if let f = failedRequest, f.loadID == request.loadID, f.ai == request.ai { return }
         if let input = currentInput(), let cached = insightsSource.cached(for: input) {
             debounce?.cancel(); debounce = nil
+            onInsightsAnswer(cached, request.asked)
             take(cached, for: request)
             return
         }
@@ -515,6 +528,8 @@ final class PanelModel {
 
     /// A generation ended. Applied only while it still matches the data (else ignored, and asked again).
     func receiveInsights(_ result: Result<AIInsights, Error>, for request: InsightsRequest) {
+        // The banner waits for this answer whether or not the panel still uses it (it matches by the events asked about).
+        onInsightsAnswer(try? result.get(), request.asked)
         if runningRequest == request { runningRequest = nil }
         aiBusy = runningRequest != nil
         if !aiBusy { aiRetrying = false }

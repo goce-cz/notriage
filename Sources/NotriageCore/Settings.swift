@@ -40,6 +40,9 @@ public struct Settings: Codable, Equatable, Sendable {
 
     private enum Defaults { static let value = Settings() }
 
+    /// The model writes banner text: AI on, "Write banner text" on and banners on.
+    public var aiWritesBanners: Bool { ai.isEnabled && ai.bannerText && notifications.bannersEnabled }
+
     // MARK: Rules (which items land in which tab)
 
     public struct Rules: Codable, Equatable, Sendable {
@@ -245,6 +248,9 @@ public struct Settings: Codable, Equatable, Sendable {
         public var startHereSummary = true
         public var entrySummaries = true
         public var setAsideUnimportant = true
+        /// Banners for new events carry a summary written by the model (same call) instead of the fixed wording.
+        /// Only in effect while banners are on too (`Settings.aiWritesBanners`).
+        public var bannerText = true
         /// The panel's "Turn on AI summaries…" line (shown while the provider is off) was dismissed for good.
         public var setupPromptDismissed = false
 
@@ -260,6 +266,7 @@ public struct Settings: Codable, Equatable, Sendable {
             startHereSummary = try c.value(.startHereSummary, d.startHereSummary)
             entrySummaries = try c.value(.entrySummaries, d.entrySummaries)
             setAsideUnimportant = try c.value(.setAsideUnimportant, d.setAsideUnimportant)
+            bannerText = try c.value(.bannerText, d.bannerText)
             setupPromptDismissed = try c.value(.setupPromptDismissed, d.setupPromptDismissed)
         }
     }

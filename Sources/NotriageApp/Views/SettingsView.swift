@@ -521,6 +521,9 @@ private struct AISection: View {
                 .disabled(!enabled)
             ToggleRow("Set aside unimportant items", "Items that can wait move out of the way.", c.binding(\.ai.setAsideUnimportant))
                 .disabled(!enabled)
+            ToggleRow("Write banner text", "Banners summarise what is new instead of listing it. Needs Show banners.",
+                      c.binding(\.ai.bannerText))
+                .disabled(!SettingsUI.aiBannerTextEnabled(c.settings))
         } header: {
             HeaderWithNote(title: "AI", note: "Summaries come from the claude or codex command line tool on this Mac. "
                            + "Install it and run it once in Terminal to sign in.")

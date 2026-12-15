@@ -20,10 +20,25 @@ public struct AIInsights: Codable, Equatable, Sendable {
     /// Entry key -> short reason, for entries the model judges need nothing from the user.
     public var setAside: [String: String]
     public var generatedAt: Date
-    public init(startHere: [StartHereLine] = [], entrySummaries: [String: String] = [:], setAside: [String: String] = [:], generatedAt: Date = Date()) {
+    /// The notification text for the new events of the sync this was generated for (cleaned and clamped in code);
+    /// nil when there were none, the feature is off, or the model wrote nothing usable.
+    public var banner: AIBanner?
+    /// The new events (`bannerSignature`) this result was asked to write a banner for: [] for none, nil when the
+    /// banner feature was off. A banner is only ever used for exactly this set (see `BannerGate`).
+    public var bannerFor: [String]?
+    public init(startHere: [StartHereLine] = [], entrySummaries: [String: String] = [:], setAside: [String: String] = [:], generatedAt: Date = Date(),
+                banner: AIBanner? = nil, bannerFor: [String]? = nil) {
         self.startHere = startHere; self.entrySummaries = entrySummaries; self.setAside = setAside; self.generatedAt = generatedAt
+        self.banner = banner; self.bannerFor = bannerFor
     }
     public static let empty = AIInsights(generatedAt: .distantPast)
+}
+
+/// The text of one macOS notification about a sync's new events, written by the model. Plain text, one line each.
+public struct AIBanner: Codable, Equatable, Sendable {
+    public var title: String
+    public var body: String
+    public init(title: String, body: String) { self.title = title; self.body = body }
 }
 
 /// Everything the engine may look at. `tabs` are the entries currently visible (after snooze/done);
@@ -34,7 +49,12 @@ public struct AIInput: Sendable {
     public var timelines: [String: [TimelineEvent]]
     public var states: [String: ItemState]
     public var settings: Settings.AI
-    public init(snapshot: Snapshot, tabs: [Tab: [Entry]], timelines: [String: [TimelineEvent]], states: [String: ItemState], settings: Settings.AI) {
+    /// The banner feature: nil = off (no banner task in the prompt); otherwise the new notable events of this sync
+    /// ([] when there are none), which the model writes one notification about.
+    public var bannerEvents: [NotableEvent]?
+    public init(snapshot: Snapshot, tabs: [Tab: [Entry]], timelines: [String: [TimelineEvent]], states: [String: ItemState], settings: Settings.AI,
+                bannerEvents: [NotableEvent]? = nil) {
         self.snapshot = snapshot; self.tabs = tabs; self.timelines = timelines; self.states = states; self.settings = settings
+        self.bannerEvents = bannerEvents
     }
 }
