@@ -434,9 +434,25 @@ private struct AISection: View {
                 Text("Codex CLI").tag(Settings.AIProvider.codexCLI)
             }
             LabeledContent {
-                ModelComboBox(text: model, choices: choices, placeholder: SettingsUI.defaultModelLabel)
-                    .frame(width: 180)
-                    .disabled(!enabled)
+                HStack(spacing: 4) {
+                    TextField("Model", text: model, prompt: Text(SettingsUI.defaultModelLabel))
+                        .labelsHidden()
+                        .textFieldStyle(.roundedBorder)
+                        .multilineTextAlignment(.leading)
+                        .frame(width: 150)
+                    Menu {
+                        ForEach(Array(choices.enumerated()), id: \.offset) { _, choice in
+                            Button(choice.name) { model.wrappedValue = choice.value }
+                        }
+                    } label: {
+                        Image(systemName: "chevron.down")
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .help("Pick a model")
+                }
+                .disabled(!enabled)
             } label: {
                 Text("Model").foregroundStyle(enabled ? .primary : .tertiary)
                 Text("Leave empty to use the tool\u{2019}s default model.").foregroundStyle(enabled ? .secondary : .tertiary)
