@@ -1,0 +1,196 @@
+import AppKit
+import SwiftUI
+import NotriageCore
+
+/// An entry's new events: "New since" divider, then rows with a rail, icons or avatars, and times on the right.
+struct TimelineView: View {
+    let timeline: EntryTimeline
+    let format: TimeFormat
+    var onToggleEarlier: () -> Void = {}
+    @Environment(\.palette) private var p
+
+    /// The time column is as wide as its widest label, so all bubbles of one timeline line up (a CSS grid column in the mock).
+    private var timeWidth: CGFloat {
+        let font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+        let widths = timeline.rows.compactMap { row -> CGFloat? in
+            guard case .event(let e) = row else { return nil }
+            return (format.clock(e.at) as NSString).size(withAttributes: [.font: font]).width
+        }
+        return ceil(widths.max() ?? 0) + 1
+    }
+
+    var body: some View {
+        let width = timeWidth
+        VStack(alignment: .leading, spacing: 0) {
+            if let since = timeline.since { SinceDivider(label: since).padding(.bottom, 8) }
+            ForEach(Array(timeline.rows.enumerated()), id: \.element.id) { i, row in
+                let isLast = i == timeline.rows.count - 1
+                switch row {
+                case .event(let e) where e.kind == .comment:
+                    CommentRow(event: e, time: format.clock(e.at), timeWidth: width, isLast: isLast)
+                case .event(let e):
+                    EventRow(event: e, time: format.clock(e.at), timeWidth: width, isLast: isLast)
+                case .earlier(_, let label):
+                    EarlierRow(label: label, isLast: isLast).onTapGesture(perform: onToggleEarlier)
+                }
+            }
+        }
+    }
+}
+
+struct SinceDivider: View {
+    let label: String
+    @Environment(\.palette) private var p
+    var body: some View {
+        HStack(spacing: 8) {
+            Text(label.uppercased()).font(.system(size: 11, weight: .medium)).tracking(0.44).foregroundStyle(p.t2).fixedSize()
+            Rectangle().fill(p.line).frame(height: 1)
+        }
+    }
+}
+
+/// The left column: the icon, then the rail down to the next row.
+private struct Node<Glyph: View>: View {
+    let isLast: Bool
+    @ViewBuilder let glyph: Glyph
+    @Environment(\.palette) private var p
+    var body: some View {
+        VStack(spacing: 0) {
+            glyph
+            if !isLast { Rectangle().fill(p.line).frame(width: 1).frame(maxHeight: .infinity) }
+        }
+        .frame(width: 22)
+        .frame(maxHeight: .infinity, alignment: .top)
+    }
+}
+
+private struct TimeLabel: View {
+    let text: String
+    let width: CGFloat
+    @Environment(\.palette) private var p
+    var body: some View {
+        Text(text).font(.system(size: 12)).monospacedDigit().foregroundStyle(p.t2).lineLimit(1).fixedSize()
+            .frame(minWidth: width, alignment: .trailing).padding(.top, 3)
+    }
+}
+
+/// A line such as "mkral pushed 2 commits", actor first.
+struct EventRow: View {
+    let event: TimelineEvent
+    let time: String
+    let timeWidth: CGFloat
+    let isLast: Bool
+    @Environment(\.palette) private var p
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Node(isLast: isLast) { EventIcon(glyph: .of(event.kind)) }
+            VStack(alignment: .leading, spacing: 5) {
+                sentence.font(.system(size: 13)).foregroundStyle(p.t2).fixedSize(horizontal: false, vertical: true)
+                if let body = event.body, !body.isEmpty { Bubble(text: body) }
+            }
+            .padding(.top, 2)
+            .padding(.bottom, isLast ? 0 : 12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            TimeLabel(text: time, width: timeWidth)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var actor: Text { Text(event.actor).fontWeight(.medium).foregroundColor(p.t1) }
+    private var hasActor: Bool { !event.actor.isEmpty && event.actor != "ghost" }
+    private func code(_ s: String) -> Text { Text(s).font(.system(size: 12, design: .monospaced)) }
+
+    private var sentence: Text {
+        let d = event.detail ?? ""
+        switch event.kind {
+        case .ciFailed, .ciPassed:
+            let what = event.kind == .ciFailed ? "CI failed" : "CI passed"
+            let tail = d.isEmpty ? Text("") : Text(" \(code(d))")
+            return hasActor ? Text("\(actor) \(what)\(tail)") : Text("\(what)\(tail)")
+        case .pushed:
+            if d.lowercased().hasPrefix("force") { return Text("\(actor) force-pushed") }
+            return Text("\(actor) pushed \(d.isEmpty ? "commits" : d)")
+        case .reviewRequested:
+            if d.isEmpty { return Text("\(actor) requested a review") }
+            return Text("\(actor) asked \(d) for review")
+        case .approved: return Text("\(actor) approved")
+        case .changesRequested: return Text("\(actor) requested changes")
+        case .merged: return Text("\(actor) merged")
+        case .closed: return Text("\(actor) closed")
+        case .reopened: return Text("\(actor) reopened")
+        case .readyForReview: return Text("\(actor) marked it ready for review")
+        case .comment: return Text("\(actor) commented")
+        }
+    }
+}
+
+/// "name commented" above a bubble, with the avatar on the rail.
+struct CommentRow: View {
+    let event: TimelineEvent
+    let time: String
+    let timeWidth: CGFloat
+    let isLast: Bool
+    @Environment(\.palette) private var p
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Node(isLast: isLast) { Avatar(login: event.actor) }
+            VStack(alignment: .leading, spacing: 0) {
+                Text("\(Text(event.actor).fontWeight(.medium).foregroundColor(p.t1)) commented")
+                    .font(.system(size: 13)).foregroundStyle(p.t2)
+                    .padding(.top, 2).padding(.bottom, 5)
+                Bubble(text: event.body ?? "")
+            }
+            .padding(.bottom, isLast ? 0 : 12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            TimeLabel(text: time, width: timeWidth)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+struct Bubble: View {
+    let text: String
+    @Environment(\.palette) private var p
+
+    var body: some View {
+        Text(Self.markdown(text))
+            .font(.system(size: 13))
+            .foregroundStyle(p.t1)
+            .lineSpacing(1.5)
+            .lineLimit(Self.maxLines)
+            .truncationMode(.tail)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.vertical, 7).padding(.horizontal, 10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 10).fill(p.bub))
+            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(p.bubline, lineWidth: 1))
+    }
+
+    /// Long comments (bot reports, pasted code) are cut; Enter opens the full thread.
+    static let maxLines = 8
+
+    /// Inline markdown (so `code` shows in a monospaced font); plain text when it does not parse.
+    static func markdown(_ s: String) -> AttributedString {
+        let opts = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+        return (try? AttributedString(markdown: s, options: opts)) ?? AttributedString(s)
+    }
+}
+
+/// "N earlier events · Mon 11:02 to today 11:50"; Space or a click shows them.
+struct EarlierRow: View {
+    let label: String
+    let isLast: Bool
+    @Environment(\.palette) private var p
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Node(isLast: isLast) { EventIcon(glyph: .more) }
+            Text(label).font(.system(size: 13)).foregroundStyle(p.t2)
+                .padding(.top, 2).padding(.bottom, isLast ? 0 : 12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .contentShape(Rectangle())
+    }
+}

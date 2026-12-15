@@ -3,31 +3,45 @@
 Notification triage for GitHub, so you don't have to. A macOS menu bar app in the making: it shows only the
 pull requests and issues where it is your turn, and lets you snooze or dismiss them from the keyboard.
 
-Right now this repository holds the first milestone: a command-line spike that reads your GitHub data
-through the `gh` CLI and prints the tabs the app will show. It only reads; nothing on GitHub is changed.
+## Try it
 
-## Requirements
-
-- macOS 14 or later
-- Swift (Xcode or the Command Line Tools), only to build from source or run the tests
-- the [`gh` CLI](https://cli.github.com), signed in (`gh auth login`)
-
-## Run
-
-A prebuilt binary for Apple silicon and Intel Macs is in `bin/`, so Swift is not needed just to try it:
+Requirements: macOS 14 or later and the [`gh` CLI](https://cli.github.com), signed in (`gh auth login`).
+The app only reads from GitHub; snooze and done are stored locally.
 
 ```sh
-./bin/notriage
+git clone https://github.com/goce-cz/notriage.git
+open notriage/dist/Notriage.app
 ```
 
-Or build and run from source:
+A prebuilt app for Apple silicon and Intel Macs is in `dist/`. It lives in the menu bar: click its item or press
+Control+Option+N to open the panel. Right-click the item for Refresh and Quit.
+
+To see the panel with sample data instead of your own:
 
 ```sh
-swift run notriage
+open notriage/dist/Notriage.app --args --demo
 ```
 
-Options: `--json` prints the tabs as JSON, `--save file.json` stores the fetched data, and
-`--snapshot file.json` runs the rules on stored data instead of calling GitHub.
+| Key | Action |
+|---|---|
+| Up / Down | move between entries |
+| Tab / Shift+Tab | switch tabs |
+| Right, then Right / Left, Enter | snooze: pick a time, confirm (Esc cancels) |
+| Enter | open on GitHub |
+| Backspace | done, hidden until something new happens |
+| Cmd+Z | undo |
+| Space | expand earlier events |
+
+There is also a command-line version that prints the tabs: `./bin/notriage`.
+
+## Build from source
+
+Needs Swift (Xcode or the Command Line Tools).
+
+```sh
+scripts/make-app.sh      # builds build/Notriage.app
+swift run notriage       # command-line version
+```
 
 ## Test
 

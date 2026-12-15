@@ -14,7 +14,7 @@ public enum GitHubError: Error, CustomStringConvertible {
     public var description: String {
         switch self {
         case .ghNotRunnable(let detail):
-            return "Could not run the gh CLI (is it installed and on PATH?): \(detail)"
+            return "Could not run the gh CLI: \(detail)"
         case .ghFailed(let command, let status, let stderr):
             let hint = stderr.localizedCaseInsensitiveContains("auth login") ? " (not signed in? run `gh auth login`)" : ""
             return "`\(command)` failed with exit code \(status)\(hint): \(stderr.trimmingCharacters(in: .whitespacesAndNewlines))"
@@ -42,14 +42,14 @@ public func fetchSnapshot(searchPageSize: Int = 50, nestedPageSize: Int = 100) t
 
 // MARK: - Running gh
 
-private struct GHResult {
+struct GHResult {
     var status: Int32
     var stdout: Data
     var stderr: String
 }
 
 /// Reads a pipe to the end on a background thread, so a full stderr pipe cannot block the child.
-private final class PipeDrain: @unchecked Sendable {
+final class PipeDrain: @unchecked Sendable {
     private var data = Data()
     private let done = DispatchSemaphore(value: 0)
     init(_ handle: FileHandle) {
@@ -61,11 +61,62 @@ private final class PipeDrain: @unchecked Sendable {
     func wait() -> Data { done.wait(); return data }
 }
 
-private func runGH(_ args: [String]) throws -> GHResult {
+/// Where gh was found, or every place that was tried. Looked up once per process: an app started
+/// from Finder or launchd does not get the shell's PATH, so the usual install locations come first.
+struct GHLocation: Sendable {
+    var path: String?
+    var tried: [String]
+}
+
+/// Directories appended to the child's PATH so gh can find git and credential helpers.
+private let fallbackPathDirectories = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"]
+
+/// Order: $NOTRIAGE_GH, /opt/homebrew/bin/gh, /usr/local/bin/gh, /usr/bin/gh, then the directories of
+/// PATH (what `/usr/bin/env gh` would search).
+func locateGH(environment: [String: String] = ProcessInfo.processInfo.environment,
+              isExecutable: (String) -> Bool = { FileManager.default.isExecutableFile(atPath: $0) }) -> GHLocation {
+    var tried: [String] = []
+    func attempt(_ path: String) -> String? {
+        tried.append(path)
+        return isExecutable(path) ? path : nil
+    }
+    if let override = environment["NOTRIAGE_GH"], !override.isEmpty {
+        if let found = attempt(override) { return GHLocation(path: found, tried: tried) }
+    } else {
+        tried.append("$NOTRIAGE_GH (unset)")
+    }
+    for candidate in ["/opt/homebrew/bin/gh", "/usr/local/bin/gh", "/usr/bin/gh"] {
+        if let found = attempt(candidate) { return GHLocation(path: found, tried: tried) }
+    }
+    let pathDirs = (environment["PATH"] ?? "").split(separator: ":").map(String.init).filter { !$0.isEmpty }
+    for dir in pathDirs {
+        let candidate = (dir as NSString).appendingPathComponent("gh")
+        if tried.contains(candidate) { continue }
+        if isExecutable(candidate) { return GHLocation(path: candidate, tried: tried + [candidate]) }
+    }
+    tried.append("PATH=\(environment["PATH"] ?? "(unset)")")
+    return GHLocation(path: nil, tried: tried)
+}
+
+/// Looked up on first use and cached (global lets are initialised lazily and exactly once).
+let ghLocation: GHLocation = locateGH()
+
+/// PATH for the child: the inherited one with the usual binary directories appended.
+func childPath(_ inherited: String?) -> String {
+    var dirs = (inherited ?? "").split(separator: ":").map(String.init).filter { !$0.isEmpty }
+    for dir in fallbackPathDirectories where !dirs.contains(dir) { dirs.append(dir) }
+    return dirs.joined(separator: ":")
+}
+
+func runGH(_ args: [String]) throws -> GHResult {
+    guard let gh = ghLocation.path else {
+        throw GitHubError.ghNotRunnable("gh not found; looked at \(ghLocation.tried.joined(separator: ", ")). Set NOTRIAGE_GH to its full path.")
+    }
     let process = Process()
-    process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-    process.arguments = ["gh"] + args
+    process.executableURL = URL(fileURLWithPath: gh)
+    process.arguments = args
     var env = ProcessInfo.processInfo.environment
+    env["PATH"] = childPath(env["PATH"])
     env["GH_PROMPT_DISABLED"] = "1"
     env["NO_COLOR"] = "1"
     env["GH_NO_UPDATE_NOTIFIER"] = "1"
@@ -74,7 +125,7 @@ private func runGH(_ args: [String]) throws -> GHResult {
     process.standardOutput = out
     process.standardError = err
     process.standardInput = FileHandle.nullDevice
-    do { try process.run() } catch { throw GitHubError.ghNotRunnable(error.localizedDescription) }
+    do { try process.run() } catch { throw GitHubError.ghNotRunnable("\(gh): \(error.localizedDescription)") }
     let errDrain = PipeDrain(err.fileHandleForReading)
     let stdout = out.fileHandleForReading.readDataToEndOfFile()
     let stderr = String(decoding: errDrain.wait(), as: UTF8.self)
@@ -85,13 +136,13 @@ private func runGH(_ args: [String]) throws -> GHResult {
     return GHResult(status: process.terminationStatus, stdout: stdout, stderr: stderr)
 }
 
-private func commandLine(_ args: [String]) -> String {
+func commandLine(_ args: [String]) -> String {
     // Keep the long GraphQL document out of error messages.
     (["gh"] + args.map { $0.hasPrefix("query=") ? "query=…" : $0 }).joined(separator: " ")
 }
 
 /// Runs gh and decodes stdout; throws on a non-zero exit.
-private func ghJSON<T: Decodable>(_ type: T.Type, _ args: [String]) throws -> T {
+func ghJSON<T: Decodable>(_ type: T.Type, _ args: [String]) throws -> T {
     let result = try runGH(args)
     guard result.status == 0 else {
         throw GitHubError.ghFailed(command: commandLine(args), status: result.status, stderr: result.stderr)
@@ -99,7 +150,7 @@ private func ghJSON<T: Decodable>(_ type: T.Type, _ args: [String]) throws -> T 
     return try decode(type, result.stdout, command: commandLine(args))
 }
 
-private func decode<T: Decodable>(_ type: T.Type, _ data: Data, command: String) throws -> T {
+func decode<T: Decodable>(_ type: T.Type, _ data: Data, command: String) throws -> T {
     do {
         return try JSONDecoder.triage.decode(type, from: data)
     } catch {
@@ -107,7 +158,7 @@ private func decode<T: Decodable>(_ type: T.Type, _ data: Data, command: String)
     }
 }
 
-private func warn(_ message: String) {
+func warn(_ message: String) {
     FileHandle.standardError.write(Data("warning: \(message)\n".utf8))
 }
 
@@ -126,16 +177,16 @@ private let searchQueries: [(alias: String, query: String)] = [
 ]
 
 /// A GraphQL string literal.
-private func gqlString(_ s: String) -> String {
+func gqlString(_ s: String) -> String {
     "\"" + s.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
 }
 
 /// `, after: "cursor"`, or nothing for the first page.
-private func afterArgument(_ cursor: String?) -> String {
+func afterArgument(_ cursor: String?) -> String {
     cursor.map { ", after: \(gqlString($0))" } ?? ""
 }
 
-private let pageInfoFields = "pageInfo { hasNextPage endCursor }"
+let pageInfoFields = "pageInfo { hasNextPage endCursor }"
 private let reviewerFields = "requestedReviewer { __typename ... on User { login } ... on Team { slug organization { login } } }"
 
 // The paginated connections of a pull request; used by the search fragment and by the follow-up query.
@@ -195,8 +246,8 @@ private func pullRequestPagesDocument(id: String, reviews: String?, threads: Str
     return "query {\n  node(id: \(gqlString(id))) {\n    ... on PullRequest {\n      \(fields.joined(separator: "\n      "))\n    }\n  }\n}"
 }
 
-private struct GQLError: Decodable { var message: String; var type: String? }
-private struct GQLResponse<D: Decodable>: Decodable {
+struct GQLError: Decodable { var message: String; var type: String? }
+struct GQLResponse<D: Decodable>: Decodable {
     var data: D?
     var errors: [GQLError]?
 }
@@ -228,19 +279,19 @@ private struct PullRequestPagesData: Decodable {
     var node: PullRequestPages?
 }
 
-private struct Login: Decodable { var login: String }
-private struct Nodes<T: Decodable>: Decodable {
+struct Login: Decodable { var login: String }
+struct Nodes<T: Decodable>: Decodable {
     var nodes: [T?]?
     var all: [T] { (nodes ?? []).compactMap { $0 } }
 }
 
-private struct PageInfo: Decodable {
+struct PageInfo: Decodable {
     var hasNextPage: Bool
     var endCursor: String?
 }
 
 /// A connection that may have more pages.
-private struct Connection<T: Decodable>: Decodable {
+struct Connection<T: Decodable>: Decodable {
     var nodes: [T?]?
     var pageInfo: PageInfo?
     var all: [T] { (nodes ?? []).compactMap { $0 } }
@@ -390,7 +441,7 @@ private func mapReviewState(_ s: String) -> ReviewState? {
 
 /// Runs one GraphQL document. A response with both `data` and `errors` is kept and the errors are
 /// printed as warnings; `isUsable` decides whether the data is enough to go on with.
-private func runGraphQL<D: Decodable>(_ document: String, as type: D.Type, isUsable: (D) -> Bool = { _ in true }) throws -> D {
+func runGraphQL<D: Decodable>(_ document: String, as type: D.Type, isUsable: (D) -> Bool = { _ in true }) throws -> D {
     let args = ["api", "graphql", "-f", "query=\(document)"]
     let result = try runGH(args)
     let command = commandLine(args)
