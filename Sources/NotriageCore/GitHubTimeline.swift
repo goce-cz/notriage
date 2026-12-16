@@ -70,6 +70,8 @@ public func fetchTimelines(_ refs: [TimelineRef], viewer: String, reviewCounts: 
 let timelineBatchSize = 10
 /// Timeline items and reviews read per item.
 let timelineWindow = 60
+/// Commits are read apart from the other events, so a rebase of a long branch cannot push comments out of the window.
+let timelineCommitWindow = 40
 /// Reviews read in the batch request; the rest of `timelineWindow` comes from a follow-up when there are more.
 let timelineReviewsFirstPage = 20
 /// Inline comments read per review.
@@ -107,19 +109,21 @@ private func reviewsConnection(last: Int, before cursor: String?) -> String {
 private let timelineFragments = """
 fragment TimelinePR on PullRequest {
   id url
-  timelineItems(last: \(timelineWindow), itemTypes: [ISSUE_COMMENT, REVIEW_REQUESTED_EVENT, PULL_REQUEST_COMMIT, HEAD_REF_FORCE_PUSHED_EVENT, MERGED_EVENT, CLOSED_EVENT, REOPENED_EVENT, READY_FOR_REVIEW_EVENT]) {
+  timelineItems(last: \(timelineWindow), itemTypes: [ISSUE_COMMENT, REVIEW_REQUESTED_EVENT, HEAD_REF_FORCE_PUSHED_EVENT, MERGED_EVENT, CLOSED_EVENT, REOPENED_EVENT, READY_FOR_REVIEW_EVENT]) {
     pageInfo { hasPreviousPage }
     nodes {
       __typename
       ... on IssueComment { id url body createdAt author { login } }
       ... on ReviewRequestedEvent { id createdAt \(actorFields) requestedReviewer { __typename ... on User { login } ... on Bot { login } ... on Mannequin { login } ... on Team { slug organization { login } } } }
-      ... on PullRequestCommit { id url commit { oid committedDate author { name user { login } } } }
       ... on HeadRefForcePushedEvent { id createdAt \(actorFields) }
       ... on MergedEvent { id createdAt url \(actorFields) }
       ... on ClosedEvent { id createdAt url \(actorFields) }
       ... on ReopenedEvent { id createdAt \(actorFields) }
       ... on ReadyForReviewEvent { id createdAt url \(actorFields) }
     }
+  }
+  pushes: timelineItems(last: \(timelineCommitWindow), itemTypes: [PULL_REQUEST_COMMIT]) {
+    nodes { __typename ... on PullRequestCommit { id url commit { oid committedDate author { name user { login } } } } }
   }
   commits(last: 1) {
     nodes { commit { oid committedDate statusCheckRollup { state contexts(first: \(checkContextsRead)) {
@@ -234,6 +238,7 @@ struct TLItem: Decodable {
     var url: String?
     var timelineItems: TLConnection<TLNode>?
     var reviews: TLConnection<TLReview>?
+    var pushes: TLConnection<TLNode>?
     var commits: Nodes<TLLastCommit>?
 }
 
@@ -366,7 +371,13 @@ func timelineEvents(_ item: TLItem, ref: TimelineRef, viewer: String) -> [Timeli
     }
 
     // Timeline items, in GitHub's order, with consecutive commits by one author grouped.
-    let nodes = item.timelineItems?.all ?? []
+    // Events and commits come as two connections; put them in time order (ties keep events' and commits' own order).
+    let events0 = item.timelineItems?.all ?? []
+    let nodes = (events0 + (item.pushes?.all ?? [])).enumerated().sorted { a, b in
+        let x = a.element.createdAt ?? a.element.commit?.committedDate ?? .distantPast
+        let y = b.element.createdAt ?? b.element.commit?.committedDate ?? .distantPast
+        return x != y ? x < y : a.offset < b.offset
+    }.map(\.element)
     let reviewDates = reviewEvents.map(\.at)
     var pendingPush: (first: String, last: TLNode, count: Int, author: String)?
     func flushPush() {
@@ -399,7 +410,7 @@ func timelineEvents(_ item: TLItem, ref: TimelineRef, viewer: String) -> [Timeli
     if item.timelineItems?.truncated == true {
         // Commits do not count: a rebase gives every commit a new date, which is no measure of how far back
         // the window reaches and would drop every review made before the rebase.
-        raiseCutoff(nodes.compactMap(\.createdAt).min())
+        raiseCutoff(events0.compactMap(\.createdAt).min())
     }
 
     // A merge also closes the pull request; keep only the merge.
