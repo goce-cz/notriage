@@ -46,6 +46,18 @@ func runCost(syncs: Int, savePath: String?) throws {
 }
 
 do {
+    // --timeline owner/repo#N [--reviews K]: the events the app would show for one pull request, without their text.
+    if let target = option("--timeline") {
+        let parts = target.split(separator: "#")
+        guard parts.count == 2, let number = Int(parts[1]) else { throw GitHubError.badResponse(command: "--timeline", detail: "wants owner/repo#number") }
+        let ref = TimelineRef(repo: String(parts[0]), number: number, isPullRequest: true)
+        let counts = option("--reviews").flatMap(Int.init).map { [ref.key: $0] } ?? [:]
+        let events = try fetchTimelines([ref], viewer: "", reviewCounts: counts)[ref.key]
+        guard let events else { print("no timeline returned"); exit(1) }
+        for e in events { print("\(ISO8601DateFormatter().string(from: e.at))  \(e.kind)  \(e.actor)  \(e.body?.count ?? 0) chars") }
+        print("\(events.count) events")
+        exit(0)
+    }
     if flag("--cost") {
         let syncs = option("--syncs").flatMap(Int.init) ?? 1
         try runCost(syncs: syncs, savePath: option("--save"))
