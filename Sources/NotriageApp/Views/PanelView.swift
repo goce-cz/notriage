@@ -253,17 +253,22 @@ struct BottomBar: View {
 
     @ViewBuilder private func left(showOpen: Bool) -> some View {
         let ui = model.ui
+        // On the set-aside row the slide acts on every set-aside entry: the hints say "all".
+        let all = ui.focus == .setAsideHeader ? " all" : ""
         if ui.isDonePending {
             hint("→", "Back", .right)
-            hint("↵", "Done", .enter)
+            hint("↵", "Done" + all, .enter)
         } else if ui.snoozeStep > 0, model.options.indices.contains(ui.snoozeStep - 1) {
             hint("←", "Sooner", .left)
             hint("→", "Later", .right)
-            hint("↵", "Snooze until \(inSentence(model.options[ui.snoozeStep - 1].label))", .enter)
+            hint("↵", "Snooze\(all) until \(inSentence(model.options[ui.snoozeStep - 1].label))", .enter)
         } else if case .summary? = ui.focus {
             hint("↵", "Go to entry", .enter)
         } else if ui.focus == .setAsideHeader {
-            hint("↵", ui.setAsideOpen ? "Collapse" : "Expand", .enter)
+            hint("→", "Snooze all", .right)
+            if showOpen { hint("↵", ui.setAsideOpen ? "Collapse" : "Expand", .enter) }
+            hint("⌫", "Done all", .delete)
+            if model.canUndo { hint("⌘Z", "Undo", .undo) }
         } else if let card = ui.card {
             // A tab entry or a set-aside card: the same hints; a set-aside card adds R and leaves out the tab-wide
             // done (it would not take the set-aside entries).

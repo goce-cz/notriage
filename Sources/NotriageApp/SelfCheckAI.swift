@@ -12,6 +12,7 @@ extension SelfCheck {
         aiStartHere()
         aiSetAside()
         aiSetAsideCards()
+        aiSetAsideRow()
         aiToggles()
         aiStrip()
     }
@@ -89,7 +90,9 @@ extension SelfCheck {
         var moving = s; moving.slide = 2
         (moving, _) = KeyReducer.reduce(moving, .down, ctx); check(moving.focus == .setAside("y") && moving.slide == 0, "down cancels the slide")
         (moving, _) = KeyReducer.reduce(moving, .up, ctx); (moving, _) = KeyReducer.reduce(moving, .up, ctx); check(moving.focus == .setAsideHeader, "up from the first card: the header")
-        (moving, _) = KeyReducer.reduce(moving, .right, ctx); check(moving.slide == 0, "no slide on the header")
+        (moving, _) = KeyReducer.reduce(moving, .right, ctx); check(moving.slide == 1 && moving.focus == .setAsideHeader, "right on the header: it slides too")
+        (moving, _) = KeyReducer.reduce(moving, .escape, ctx); check(moving.slide == 0 && moving.setAsideOpen, "esc puts the header back")
+        aiSetAsideRowReducer(ctx)
         let expandable = NavContext(entries: ctx.entries, optionCount: 3, collapsible: ["x"], startHere: [], setAside: ["x", "y"])
         var sp = s
         (sp, e) = KeyReducer.reduce(sp, .space, expandable); check(sp.expanded == ["x"] && sp.setAsideOpen && e == nil, "space expands a set-aside card's earlier events")
@@ -115,6 +118,121 @@ extension SelfCheck {
         (_, e) = KeyReducer.reduce(UIState(tab: .direct, selected: "a"), .doneTab, ctx); check(e == .doneBatch(["a", "b"], allTabs: false), "tab done leaves set-aside entries")
         (_, e) = KeyReducer.reduce(UIState(tab: .direct, selected: "a"), .doneAll, ctx)
         check(e == .doneBatch(["a", "b", "c", "x", "y"], allTabs: true), "everything done takes set-aside entries")
+    }
+
+    /// The set-aside row acts on every set-aside entry: it slides like a card (snooze, done), Backspace marks them all
+    /// done; expanded or collapsed alike. At rest Enter still expands and collapses.
+    private static func aiSetAsideRowReducer(_ ctx: NavContext) {
+        for open in [false, true] {
+            let tag = open ? "expanded" : "collapsed"
+            var h = UIState(tab: .direct); h.focus = .setAsideHeader; h.setAsideOpen = open
+            var s = h
+            var e: Effect?
+            check(s.slideTarget == UIState.setAsideHeaderKey && s.card == nil, "\(tag): the header is the slide target, not a card")
+            (s, e) = KeyReducer.reduce(s, .right, ctx); check(s.slide == 1 && e == nil && s.focus == .setAsideHeader && s.setAsideOpen == open, "\(tag): right on the header, first option")
+            (s, _) = KeyReducer.reduce(s, .right, ctx); (s, _) = KeyReducer.reduce(s, .right, ctx); (s, _) = KeyReducer.reduce(s, .right, ctx)
+            check(s.slide == 3, "\(tag): right steps through the options and stops at the last")
+            (s, _) = KeyReducer.reduce(s, .left, ctx); check(s.slide == 2, "\(tag): left steps back")
+            (s, e) = KeyReducer.reduce(s, .enter, ctx)
+            check(e == .snoozeSetAside(["x", "y"], 1) && s.slide == 0 && !s.setAsideOpen && s.focus == nil, "\(tag): enter mid-slide snoozes every set-aside entry")
+            check(KeyReducer.normalized(s, NavContext(entries: ctx.entries, optionCount: 3, collapsible: [], startHere: [], setAside: [])).selected == "a",
+                  "\(tag): the list gone, the focus goes to the first entry")
+            (s, _) = KeyReducer.reduce(h, .left, ctx); check(s.isDonePending && s.focus == .setAsideHeader, "\(tag): left from rest: done pending on the header")
+            (s, e) = KeyReducer.reduce(s, .right, ctx); check(s.slide == 0 && e == nil, "\(tag): right from done pending: back to rest")
+            (s, _) = KeyReducer.reduce(s, .left, ctx)
+            (s, e) = KeyReducer.reduce(s, .enter, ctx); check(e == .doneSetAside(["x", "y"]) && s.focus == nil && !s.setAsideOpen, "\(tag): enter on done pending: all done")
+            (s, e) = KeyReducer.reduce(h, .delete, ctx); check(e == .doneSetAside(["x", "y"]) && s.slide == 0, "\(tag): backspace on the header: all done")
+            (s, _) = KeyReducer.reduce(h, .right, ctx)
+            (s, e) = KeyReducer.reduce(s, .escape, ctx); check(s.slide == 0 && e == nil && s.focus == .setAsideHeader && s.setAsideOpen == open, "\(tag): esc cancels the header's slide")
+            (s, e) = KeyReducer.reduce(h, .enter, ctx); check(e == nil && s.setAsideOpen == !open && s.focus == .setAsideHeader, "\(tag): enter at rest toggles the section")
+            (s, e) = KeyReducer.release(h, at: 2, ctx); check(e == .snoozeSetAside(["x", "y"], 1), "\(tag): a drag released at the second option snoozes all")
+            (s, e) = KeyReducer.release(h, at: -1, ctx); check(e == .doneSetAside(["x", "y"]), "\(tag): a drag released at done: all done")
+            (s, e) = KeyReducer.release(h, at: 0, ctx); check(e == nil && s.setAsideOpen == open, "\(tag): a drag released at rest: nothing, no toggle")
+            var mid = h; mid.slide = 2
+            (s, _) = KeyReducer.reduce(mid, .down, ctx); check(s.slide == 0, "\(tag): moving off the header cancels its slide")
+            (s, e) = KeyReducer.reduce(mid, .doneTab, ctx); check(e == nil, "\(tag): tab done waits while the header slides")
+        }
+    }
+
+    /// The set-aside row on the model: one toast and one undo step for the whole list; drags and the row's offset.
+    private static func aiSetAsideRow() {
+        for open in [false, true] {
+            let tag = open ? "expanded" : "collapsed"
+            let (m, _) = aiModel()
+            var opened: [String] = []
+            m.onOpenURL = { opened.append($0) }
+            let start = m.states
+            let keys = m.setAside.map(\.key)
+            let counts = TriageTab.allCases.map { m.entries($0).count }
+            let hk = UIState.setAsideHeaderKey
+            func onRow() { m.ui.setAsideOpen = open; m.ui.focus = .setAsideHeader; m.ui.slide = 0 }
+            onRow()
+            check(m.setAsideRowFocused && keys.count == 5, "\(tag): the row has the focus")
+            // snooze all
+            m.handle(.right)
+            check(m.slide(of: hk) == 1 && m.cardOffset(hk) == SlideAxis.offset(forSlide: 1) && m.ui.setAsideOpen == open, "\(tag): right slides the row")
+            if open { check(keys.allSatisfy { m.slide(of: $0) == 0 && m.cardOffset($0) == 0 }, "expanded: the cards below stay put") }
+            m.handle(.right)
+            let pick = m.options[1]
+            m.handle(.enter)
+            check(keys.allSatisfy { m.states[$0]?.snoozedUntil == pick.until && m.states[$0]?.snoozedAt == DemoData.now }, "\(tag): enter snoozes every set-aside entry")
+            check(m.setAside.isEmpty && m.ui.selected == m.entries(m.ui.tab).first?.key && !m.ui.setAsideOpen, "\(tag): the row goes, the first entry is selected")
+            check(m.toast?.text == "Snoozed 5 updates until \(inSentence(pick.label))" && m.toast?.canUndo == true, "\(tag): one toast for the snooze \(m.toast?.text ?? "")")
+            check(TriageTab.allCases.map { m.entries($0).count } == counts, "\(tag): tab counts unchanged")
+            m.handle(.undo)
+            check(same(m.states, start) && m.setAside.map(\.key) == keys, "\(tag): one undo brings every entry back")
+            check(m.ui.focus == .setAsideHeader && m.ui.setAsideOpen == open && m.ui.slide == 0 && !m.canUndo, "\(tag): undo: the row focused as it was, one step")
+            check(m.toast?.text == "5 restored", "\(tag): undo toast")
+            // done all by sliding left
+            m.handle(.left)
+            check(m.ui.isDonePending && m.cardOffset(hk) == SlideAxis.offset(forSlide: -1), "\(tag): left: done pending on the row")
+            m.handle(.escape)
+            check(m.ui.slide == 0 && same(m.states, start) && m.ui.focus == .setAsideHeader, "\(tag): esc cancels, nothing written")
+            m.handle(.left); m.handle(.enter)
+            check(keys.allSatisfy { m.states[$0]?.doneAt == DemoData.now } && m.setAside.isEmpty, "\(tag): left, enter: all done")
+            check(m.toast?.text == "5 updates done", "\(tag): done toast \(m.toast?.text ?? "")")
+            m.handle(.undo)
+            check(same(m.states, start) && m.ui.focus == .setAsideHeader && m.ui.setAsideOpen == open, "\(tag): undo after the done slide")
+            // backspace
+            m.handle(.delete)
+            check(keys.allSatisfy { m.states[$0]?.doneAt != nil } && m.toast?.text == "5 updates done" && opened.isEmpty, "\(tag): backspace: all done")
+            m.handle(.undo)
+            check(same(m.states, start) && m.setAside.count == 5 && !m.canUndo, "\(tag): undo after backspace")
+            // drag right to the first option and let go: snooze all; drag left: all done; Esc mid-drag: nothing
+            m.ui.focus = .entry(m.entries(m.ui.tab)[0].key)
+            m.dragBegan(hk)
+            check(m.ui.focus == .setAsideHeader && m.isDragging(hk), "\(tag): a drag on the row focuses it")
+            m.dragChanged(hk, translation: 30)
+            check(m.ui.slide == 1 && m.cardOffset(hk) == 30, "\(tag): mid drag the row follows 1:1")
+            m.dragEnded(hk, translation: 30)
+            check(keys.allSatisfy { m.states[$0]?.snoozedUntil == m.options[0].until } && m.drag == nil, "\(tag): drag release snoozes all")
+            m.handle(.undo)
+            m.dragBegan(hk); m.dragChanged(hk, translation: -45); m.dragEnded(hk, translation: -45)
+            check(keys.allSatisfy { m.states[$0]?.doneAt != nil }, "\(tag): drag left: all done")
+            m.handle(.undo)
+            m.dragBegan(hk); m.dragChanged(hk, translation: 60); m.handle(.escape)
+            check(m.ui.slide == 0 && m.drag?.cancelled == true && m.ui.focus == .setAsideHeader, "\(tag): esc during a drag: back to rest")
+            m.dragEnded(hk, translation: 60)
+            check(same(m.states, start) && m.ui.setAsideOpen == open, "\(tag): the cancelled drag does nothing")
+            // a click on a label in the gap confirms it
+            onRow(); m.handle(.right); m.pickSlide(3)
+            check(keys.allSatisfy { m.states[$0]?.snoozedUntil == m.options[2].until }, "\(tag): a click on the third label snoozes all")
+            m.handle(.undo)
+            // the undo of a set-aside row action comes off the stack in order with single ones
+            m.select(m.entries(m.ui.tab)[0].key); let single = m.ui.selected!
+            m.handle(.delete)
+            onRow(); m.handle(.delete)
+            m.handle(.undo)
+            check(m.setAside.count == 5 && m.states[single]?.doneAt != nil, "\(tag): undo takes back the row's action first")
+            m.handle(.undo)
+            check(same(m.states, start), "\(tag): then the single done")
+        }
+        // nothing set aside: the row key does not drag
+        var off = DemoData.aiSettings
+        off.ai.setAsideUnimportant = false
+        let (z, _) = aiModel(off)
+        z.dragBegan(UIState.setAsideHeaderKey)
+        check(z.drag == nil && z.ui.slideTarget != UIState.setAsideHeaderKey, "no set-aside row: no drag on it")
     }
 
     private static func aiFlow() {

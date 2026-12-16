@@ -51,6 +51,9 @@ enum Effect: Equatable {
     case done(String)
     /// Entry keys, in display order; `allTabs` tells the tab-wide action from the global one (for the toast).
     case doneBatch([String], allTabs: Bool)
+    /// The set-aside row acted on as a whole: every set-aside entry (display order) snoozed to one option, or done.
+    case snoozeSetAside([String], Int)
+    case doneSetAside([String])
     /// A set-aside entry back to its tab.
     case returnToTab(String)
     case undo
@@ -86,6 +89,11 @@ struct UIState: Equatable {
         default: return nil
         }
     }
+    /// What slides on the slide axis: the entry card the keyboard is on, or the set-aside row (`setAsideHeaderKey`),
+    /// which slides like a card and acts on every set-aside entry at once. nil on a "Start here" line or nothing.
+    var slideTarget: String? { focus == .setAsideHeader ? Self.setAsideHeaderKey : card }
+    /// The set-aside row's key on the slide axis (drag, offsets, frames). Never an entry key.
+    static let setAsideHeaderKey = "§set-aside"
     /// Where the selected entry's card stands on its one horizontal axis:
     /// -1 = done pending (card nudged left, "Done" in the gap on its right), 0 = at rest,
     /// n > 0 = snooze in progress with the n-th option as the pick (card nudged right, option labels on its left).
@@ -160,16 +168,20 @@ enum KeyReducer {
             s.selected = ctx.keys(s.tab).first
         case .right:
             // ... done <- rest -> option 1 -> option 2 ...: from done pending, Right goes back to rest.
-            if s.card != nil { s.slide = s.slide < 0 ? 0 : min(ctx.optionCount, s.slide + 1) }
+            if s.slideTarget != nil { s.slide = s.slide < 0 ? 0 : min(ctx.optionCount, s.slide + 1) }
         case .left:
             // From a snooze, one option back (the first option goes back to rest); from rest, done pending.
-            if s.slide > 0 { s.slide -= 1 } else if s.card != nil { s.slide = -1 }
+            if s.slide > 0 { s.slide -= 1 } else if s.slideTarget != nil { s.slide = -1 }
         case .escape:
             if s.slide != 0 { s.slide = 0 } else { return (s, .close) }
         case .enter:
             switch s.focus {
             case .summary(let n)?: return (jump(s, to: n, ctx), nil)
-            case .setAsideHeader?: s.setAsideOpen.toggle(); return (s, nil)
+            case .setAsideHeader?:
+                // Mid-slide, Enter confirms it for every set-aside entry; at rest it expands or collapses the section.
+                if s.slide > 0 { return (removingAllSetAside(s), .snoozeSetAside(ctx.setAside, s.slide - 1)) }
+                if s.slide < 0 { return (removingAllSetAside(s), .doneSetAside(ctx.setAside)) }
+                s.setAsideOpen.toggle(); return (s, nil)
             case .setAside(let k)?:
                 // A set-aside card confirms its slide like an entry; the focus then moves along the set-aside list.
                 if s.slide > 0 { return (removingSetAside(s, k, ctx), .snooze(k, s.slide - 1)) }
@@ -186,6 +198,7 @@ enum KeyReducer {
             return (s, .open(sel))
         case .delete:
             if case .setAside(let k)? = s.focus { return (removingSetAside(s, k, ctx), .done(k)) }
+            if s.focus == .setAsideHeader { return (removingAllSetAside(s), .doneSetAside(ctx.setAside)) }
             guard let sel = s.selected, let index else { return (s, nil) }
             return (removing(s, at: index, keys), .done(sel))
         case .space:
@@ -241,6 +254,16 @@ enum KeyReducer {
         if i + 1 < rows.count { s.focus = .setAside(rows[i + 1]) }
         else if i > 0 { s.focus = .setAside(rows[i - 1]) }
         else { s.focus = nil; s.setAsideOpen = false }
+        return s
+    }
+
+    /// The whole set-aside list went (from its row): the section closes and the focus goes to the first entry of the
+    /// tab (by normalizing, once the list is empty).
+    private static func removingAllSetAside(_ state: UIState) -> UIState {
+        var s = state
+        s.slide = 0
+        s.focus = nil
+        s.setAsideOpen = false
         return s
     }
 

@@ -107,8 +107,9 @@ enum Renderer {
             for _ in 0..<abs(n) { model.handle(n < 0 ? .left : .right) }
         }
         if args.contains("--done-pending") { model.handle(.left) }
-        // --drag DX: the selected entry mid-drag, the pointer DX points from where it started (negative: left).
-        if let dx = value("--drag").flatMap(Double.init), let key = model.ui.card {
+        // --drag DX: the selected entry (or the set-aside row, with --set-aside) mid-drag, the pointer DX points from
+        // where it started (negative: left). --set-aside --snoozing N: the row mid-snooze for every set-aside entry.
+        if let dx = value("--drag").flatMap(Double.init), let key = model.ui.slideTarget {
             model.dragBegan(key)
             model.dragChanged(key, translation: CGFloat(dx))
         }

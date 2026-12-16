@@ -200,23 +200,34 @@ struct SetAsideSection: View {
     var animated = true
     @Environment(\.palette) private var p
 
-    static let headerID = "§set-aside"
+    static let headerID = UIState.setAsideHeaderKey
     static func rowID(_ key: String) -> String { "§set-aside:\(key)" }
 
     var body: some View {
         let rows = model.setAside
         VStack(spacing: 2) {
             Rectangle().fill(p.line).frame(height: 1).padding(.horizontal, 16).padding(.vertical, 6)
-            HStack(spacing: 10) {
-                Circle().strokeBorder(p.grey, lineWidth: 1.5).frame(width: 8, height: 8)
-                Text(rows.count == 1 ? "1 update set aside as unimportant" : "\(rows.count) updates set aside as unimportant")
-                    .font(.system(size: 13)).foregroundStyle(p.t2)
-                Spacer(minLength: 0)
-                AIMark(busy: model.aiBusy && model.startHere.isEmpty, animated: animated)
+            // The row slides like an entry card (snooze or done for every set-aside entry), expanded or not.
+            let key = UIState.setAsideHeaderKey
+            SlideSlot(slide: model.slide(of: key), offset: model.cardOffset(key), isDragging: model.isDragging(key),
+                      optionLabels: model.optionLabels, labelTop: 1,
+                      onPickSlide: { model.pickSlide($0) },
+                      onTap: { _ in model.toggleSetAside() },
+                      drag: SlideDragHandlers(began: { model.dragBegan(key) },
+                                              changed: { model.dragChanged(key, translation: $0) },
+                                              ended: { model.dragEnded(key, translation: $0) },
+                                              abandoned: { model.dragAbandoned(key) })) {
+                HStack(spacing: 10) {
+                    Circle().strokeBorder(p.grey, lineWidth: 1.5).frame(width: 8, height: 8)
+                    Text("\(PanelModel.updates(rows.count)) set aside as unimportant")
+                        .font(.system(size: 13)).foregroundStyle(p.t2)
+                    Spacer(minLength: 0)
+                    AIMark(busy: model.aiBusy && model.startHere.isEmpty, animated: animated)
+                }
+                .modifier(LowRowStyle(isSelected: model.ui.focus == .setAsideHeader))
             }
-            .modifier(LowRowStyle(isSelected: model.ui.focus == .setAsideHeader))
             .id(Self.headerID)
-            .onTapGesture { model.toggleSetAside() }
+            .background(GeometryReader { g in Color.clear.preference(key: EntryFramesKey.self, value: [key: g.frame(in: .global)]) })
             if model.ui.setAsideOpen {
                 let format = model.timeFormat
                 ForEach(rows, id: \.key) { row in

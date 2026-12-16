@@ -2,9 +2,7 @@ import AppKit
 import SwiftUI
 import NotriageCore
 
-/// One entry on its slide axis (see `SlideAxis`). Snoozing, the card slides right and the option labels stand
-/// written vertically in the gap on its left, the one next to the card being the pick; done pending, the card slides
-/// left and "Done" stands in the gap on its right. A drag moves the card with the pointer through the same states.
+/// One entry on its slide axis (see `SlideAxis`): its card in a `SlideSlot`.
 struct EntrySlot: View {
     let entry: Entry
     let timeline: EntryTimeline
@@ -24,6 +22,33 @@ struct EntrySlot: View {
     var onTap: (_ clickCount: Int) -> Void = { _ in }
     var drag = SlideDragHandlers()
 
+    var body: some View {
+        SlideSlot(slide: slide, offset: offset, isDragging: isDragging, optionLabels: optionLabels,
+                  onPickSlide: onPickSlide, onTap: onTap, drag: drag) {
+            EntryRow(entry: entry, timeline: timeline, format: format, isSelected: isSelected, aiNote: aiNote, onToggleEarlier: onToggleEarlier)
+        }
+    }
+}
+
+/// Anything that moves on the slide axis (see `SlideAxis`): an entry card, or the set-aside row (which acts on every
+/// set-aside entry). Snoozing, the content slides right and the option labels stand written vertically in the gap on
+/// its left, the one next to it being the pick; done pending, it slides left and "Done" stands in the gap on its
+/// right. A drag moves it with the pointer through the same states.
+struct SlideSlot<Content: View>: View {
+    /// Slide position (0 unless focused).
+    let slide: Int
+    /// The content's offset as drawn (follows the pointer while dragging).
+    let offset: CGFloat
+    let isDragging: Bool
+    let optionLabels: [String]
+    /// Space above the labels, from the slot's top edge.
+    var labelTop: CGFloat = 6
+    /// A click on a label in the gap: an option (n > 0) or Done (-1).
+    var onPickSlide: (Int) -> Void = { _ in }
+    var onTap: (_ clickCount: Int) -> Void = { _ in }
+    var drag = SlideDragHandlers()
+    @ViewBuilder var content: () -> Content
+
     private let axis = State(initialValue: SlideAxis.Axis.undecided)
     @GestureState private var gestureActive = false
 
@@ -31,21 +56,21 @@ struct EntrySlot: View {
         ZStack(alignment: .topLeading) {
             if slide > 0 {
                 SnoozeLabels(labels: optionLabels, step: slide, onPick: onPickSlide)
-                    .padding(.leading, 10).padding(.top, 6)
+                    .padding(.leading, 10).padding(.top, labelTop)
                     .frame(maxWidth: .infinity, maxHeight: 0, alignment: .topLeading)
                     .transition(.opacity)
             }
             if slide < 0 {
                 DoneLabel(onPick: { onPickSlide(-1) })
-                    .padding(.trailing, 10).padding(.top, 6)
+                    .padding(.trailing, 10).padding(.top, labelTop)
                     .frame(maxWidth: .infinity, maxHeight: 0, alignment: .topTrailing)
                     .transition(.opacity)
             }
-            EntryRow(entry: entry, timeline: timeline, format: format, isSelected: isSelected, aiNote: aiNote, onToggleEarlier: onToggleEarlier)
+            content()
                 .offset(x: offset)
         }
-        // The labels take no room of their own: the slot keeps the card's height, so sliding never moves the
-        // entries below, and a label longer than a short card is cut at the card's bottom edge.
+        // The labels take no room of their own: the slot keeps the content's height, so sliding never moves the
+        // rows below, and a label longer than a short card (or the set-aside row) is cut at its bottom edge.
         .clipped()
         // Keys and the snap on release animate; while the pointer drives the card it follows 1:1.
         .animation(isDragging ? nil : .easeOut(duration: 0.16), value: offset)

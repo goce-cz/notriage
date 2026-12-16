@@ -187,6 +187,8 @@ final class PanelModel {
         var selected: String?
         /// Overrules ("Return to tab") the done dropped; undo brings them back.
         var overrules: Set<String> = []
+        /// A bulk action on the set-aside row: undo puts the focus back on that row, expanded or collapsed as it was.
+        var setAsideRow: (open: Bool, tab: TriageTab)? = nil
     }
     private var undoStack: [UndoStep] = []
 
@@ -307,6 +309,12 @@ final class PanelModel {
     /// Toast after a bulk done: "5 marked done", "1 marked done", "12 marked done in all tabs".
     static func batchToast(count: Int, allTabs: Bool) -> String { "\(count) marked done" + (allTabs ? " in all tabs" : "") }
 
+    /// "1 update", "5 updates": how the set-aside row counts its entries.
+    static func updates(_ count: Int) -> String { count == 1 ? "1 update" : "\(count) updates" }
+    /// Toasts after a bulk action on the set-aside row: "2 updates done", "Snoozed 2 updates until tomorrow 9:00".
+    static func setAsideDoneToast(count: Int) -> String { "\(updates(count)) done" }
+    static func setAsideSnoozeToast(count: Int, label: String) -> String { "Snoozed \(updates(count)) until \(inSentence(label))" }
+
     /// An entry's events as rows, split at its last done. Snoozing plays no part.
     /// - Own activity "Hidden": the viewer's own events are dropped first (never shown, never counted).
     /// - `old` is at or before `doneAt`, `new` after it. When nothing in `new` is by someone else, it all goes to `old`:
@@ -422,6 +430,9 @@ final class PanelModel {
         return NavContext(entries: visible.mapValues { $0.map(\.key) }, optionCount: options.count, collapsible: collapsible,
                           startHere: startHere.map(\.target), setAside: setAside.map(\.key))
     }
+
+    /// The set-aside row has the focus (it slides and takes ⌫ for every set-aside entry).
+    var setAsideRowFocused: Bool { ui.focus == .setAsideHeader && !setAside.isEmpty }
 
     /// The focused card (tab entry or set-aside entry) has an "earlier events" row to expand or collapse.
     var selectedIsCollapsible: Bool { ui.card.map { navContext.collapsible.contains($0) } ?? false }
@@ -778,19 +789,21 @@ final class PanelModel {
     /// The card's horizontal offset as drawn: following the drag, else at the keyboard's slide position.
     func cardOffset(_ key: String) -> CGFloat {
         if let d = drag, d.key == key, !d.cancelled { return SlideAxis.visualOffset(forOffset: d.position, optionCount: options.count) }
-        return ui.card == key ? SlideAxis.offset(forSlide: ui.slide) : 0
+        return ui.slideTarget == key ? SlideAxis.offset(forSlide: ui.slide) : 0
     }
 
-    func slide(of key: String) -> Int { ui.card == key ? ui.slide : 0 }
+    func slide(of key: String) -> Int { ui.slideTarget == key ? ui.slide : 0 }
     func isDragging(_ key: String) -> Bool { drag.map { $0.key == key && !$0.cancelled } ?? false }
 
-    /// A horizontal drag started on an entry of the active tab or an expanded set-aside entry: it becomes the
-    /// selection; the card starts where it stands.
+    /// A horizontal drag started on an entry of the active tab, an expanded set-aside entry or the set-aside row
+    /// (`UIState.setAsideHeaderKey`, expanded or not): it becomes the selection; the card starts where it stands.
     func dragBegan(_ key: String) {
         if entries(ui.tab).contains(where: { $0.key == key }) {
             select(key)
         } else if ui.setAsideOpen, setAside.contains(where: { $0.key == key }) {
             if ui.focus != .setAside(key) { ui.focus = .setAside(key); ui.slide = 0 }
+        } else if key == UIState.setAsideHeaderKey, !setAside.isEmpty {
+            if ui.focus != .setAsideHeader { ui.focus = .setAsideHeader; ui.slide = 0 }
         } else {
             return
         }
@@ -799,7 +812,7 @@ final class PanelModel {
     }
 
     func dragChanged(_ key: String, translation: CGFloat) {
-        guard var d = drag, d.key == key, !d.cancelled, ui.card == key else { return }
+        guard var d = drag, d.key == key, !d.cancelled, ui.slideTarget == key else { return }
         d.translation = translation
         drag = d
         let s = SlideAxis.slide(forOffset: d.position, optionCount: options.count)
@@ -811,7 +824,7 @@ final class PanelModel {
     func dragEnded(_ key: String, translation: CGFloat) {
         guard let d = drag, d.key == key else { return }
         drag = nil
-        guard !d.cancelled, ui.card == key else { return }
+        guard !d.cancelled, ui.slideTarget == key else { return }
         let s = SlideAxis.slide(forOffset: d.base + translation, optionCount: options.count)
         let before = KeyReducer.normalized(ui, navContext)
         let (next, effect) = KeyReducer.release(ui, at: s, navContext)
@@ -830,7 +843,7 @@ final class PanelModel {
     func dragAbandoned(_ key: String) {
         guard let d = drag, d.key == key else { return }
         drag = nil
-        if !d.cancelled, ui.card == key { ui.slide = 0 }
+        if !d.cancelled, ui.slideTarget == key { ui.slide = 0 }
     }
 
     /// Puts the selection on the entry with `key` (a banner was clicked): its tab, or the set-aside list when it is
@@ -905,13 +918,30 @@ final class PanelModel {
             }
             recompute()
             show(Self.batchToast(count: keys.count, allTabs: allTabs), canUndo: true)
+        case .doneSetAside(let keys):
+            guard !keys.isEmpty else { return }
+            let previous = rememberSetAsideRow(keys, before: before)
+            dropOverrules(Set(keys))
+            for var s in previous {
+                s.doneAt = now
+                write(s)
+            }
+            recompute()
+            show(Self.setAsideDoneToast(count: keys.count), canUndo: true)
+        case .snoozeSetAside(let keys, let index):
+            guard !keys.isEmpty, options.indices.contains(index) else { return }
+            let option = options[index]
+            for var s in rememberSetAsideRow(keys, before: before) {
+                snooze(&s, until: option.until, now: now)
+                write(s)
+            }
+            recompute()
+            show(Self.setAsideSnoozeToast(count: keys.count, label: option.label), canUndo: true)
         case .snooze(let key, let index):
             guard options.indices.contains(index) else { return }
             let option = options[index]
             var s = remember(key)
-            s.snoozedUntil = option.until
-            s.snoozedAt = now
-            s.checksWhenSnoozed = data?.snapshot.items.first(where: { $0.key == key })?.checks
+            snooze(&s, until: option.until, now: now)
             write(s)
             recompute()
             show("Snoozed until \(inSentence(option.label))", canUndo: true)
@@ -929,7 +959,13 @@ final class PanelModel {
             }
             for s in step.states { write(s) }
             recompute()
-            if step.tab == nil, let key = step.states.first?.key, setAside.contains(where: { $0.key == key }) {
+            if let row = step.setAsideRow, !setAside.isEmpty {
+                // A bulk action on the set-aside row: the row is back, focused, expanded or collapsed as it was.
+                ui.tab = row.tab
+                ui.setAsideOpen = row.open
+                ui.focus = .setAsideHeader
+                ui.slide = 0
+            } else if step.tab == nil, let key = step.states.first?.key, setAside.contains(where: { $0.key == key }) {
                 // A set-aside row came back: the list opens on it.
                 ui.setAsideOpen = true
                 ui.focus = .setAside(key)
@@ -962,6 +998,20 @@ final class PanelModel {
         overruled.subtract(dropped)
         saveOverrules()
         if !undoStack.isEmpty { undoStack[undoStack.count - 1].overrules = dropped }
+    }
+
+    /// One undo step for a bulk action on the set-aside row: every entry's state as it was, and the row to go back to.
+    private func rememberSetAsideRow(_ keys: [String], before: UIState) -> [ItemState] {
+        let previous = keys.map { states[$0] ?? ItemState(key: $0) }
+        undoStack.append(UndoStep(states: previous, tab: before.tab, selected: nil, setAsideRow: (before.setAsideOpen, before.tab)))
+        return previous
+    }
+
+    /// A snooze until `until`, remembering when and the checks at the time (for waking on a change of checks).
+    private func snooze(_ s: inout ItemState, until: Date, now: Date) {
+        s.snoozedUntil = until
+        s.snoozedAt = now
+        s.checksWhenSnoozed = data?.snapshot.items.first(where: { $0.key == s.key })?.checks
     }
 
     /// Pushes the current state on the undo stack and returns it for editing.
