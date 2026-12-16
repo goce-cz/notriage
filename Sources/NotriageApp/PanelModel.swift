@@ -92,6 +92,8 @@ struct EntryTimeline {
     var viewer: String = ""
     /// The order `above` and `rows` are in (and drawn in).
     var order: Settings.EventOrder = .oldestFirst
+    /// Shown in place of an empty timeline, so a card never looks blank without saying why.
+    var emptyNote: String?
     var isEmpty: Bool { aiSummary == nil && above.isEmpty && rows.isEmpty }
 
     enum Section {
@@ -371,6 +373,20 @@ final class PanelModel {
 
     /// `timeline(for:)` oldest first, whatever the setting.
     private func chronologicalTimeline(for entry: Entry) -> EntryTimeline {
+        var timeline = filledTimeline(for: entry)
+        if timeline.isEmpty { timeline.emptyNote = emptyNote(entry.key) }
+        return timeline
+    }
+
+    /// Why a card has no timeline: not loaded (read again at the next sync), only own events with own activity
+    /// hidden, or nothing has happened yet.
+    private func emptyNote(_ key: String) -> String? {
+        guard let data else { return nil }
+        guard let all = data.timelines[key] else { return "Activity could not be loaded. Trying again at the next sync." }
+        return all.isEmpty ? "No activity yet." : "Only your own activity, which is hidden."
+    }
+
+    private func filledTimeline(for entry: Entry) -> EntryTimeline {
         let (old, new, doneAt) = parts(entry.key)
         let viewer = data?.snapshot.viewer ?? ""
         let fmt = timeFormat

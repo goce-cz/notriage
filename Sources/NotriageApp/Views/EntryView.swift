@@ -181,6 +181,9 @@ struct EntryRow: View {
                     }
                     .padding(.top, 3)
                 }
+                if let note = timeline.emptyNote {
+                    Text(note).font(.system(size: 12)).foregroundStyle(p.t2).padding(.top, 6)
+                }
                 if !timeline.isEmpty {
                     TimelineView(timeline: timeline, format: format, onToggleEarlier: onToggleEarlier).padding(.top, 10)
                 }
