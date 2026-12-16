@@ -398,7 +398,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func fit(height: CGFloat) {
         guard height > 0, abs(height - contentHeight) > 0.5 else { return }
         contentHeight = height
-        if panel.isVisible { position(height: height) }
+        // Deferred: opening lays the content out inside `position` (before the panel counts as visible), and a height
+        // reported there, for content that changed while the panel was closed, would otherwise never be applied.
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.panel.isVisible else { return }
+            self.position(height: self.contentHeight)
+        }
     }
 
     /// Under the menu bar item, top edge fixed, kept on screen.
