@@ -402,11 +402,13 @@ final class PanelModel {
     var navContext: NavContext {
         var collapsible = Set<String>()
         for e in entries(ui.tab) where hasHidden(e.key) { collapsible.insert(e.key) }
+        if ui.setAsideOpen { for a in setAside where hasHidden(a.key) { collapsible.insert(a.key) } }
         return NavContext(entries: visible.mapValues { $0.map(\.key) }, optionCount: options.count, collapsible: collapsible,
                           startHere: startHere.map(\.target), setAside: setAside.map(\.key))
     }
 
-    var selectedIsCollapsible: Bool { ui.selected.map { navContext.collapsible.contains($0) } ?? false }
+    /// The focused card (tab entry or set-aside entry) has an "earlier events" row to expand or collapse.
+    var selectedIsCollapsible: Bool { ui.card.map { navContext.collapsible.contains($0) } ?? false }
 
     // MARK: - Loading
 
@@ -737,13 +739,13 @@ final class PanelModel {
         handle(.enter)
     }
 
-    /// A click on a set-aside row selects it; a double click opens it.
+    /// A click on a set-aside card selects it; a double click opens it (the same rule as a tab entry, see `DoubleClick`).
     func clickSetAside(_ key: String, clickCount: Int) {
         if let d = drag, !d.cancelled { cancelDrag() }
         guard setAside.contains(where: { $0.key == key }) else { return }
+        if ui.focus != .setAside(key) { ui.slide = 0 }
         ui.focus = .setAside(key)
-        ui.slide = 0
-        if clickCount == 2 { handle(.enter) }
+        if clickCount == 2 { ui.slide = 0; handle(.enter) }
     }
 
     /// A double click on an entry: select it and open it, the same path as Enter.
@@ -760,22 +762,28 @@ final class PanelModel {
     /// The card's horizontal offset as drawn: following the drag, else at the keyboard's slide position.
     func cardOffset(_ key: String) -> CGFloat {
         if let d = drag, d.key == key, !d.cancelled { return SlideAxis.visualOffset(forOffset: d.position, optionCount: options.count) }
-        return ui.selected == key ? SlideAxis.offset(forSlide: ui.slide) : 0
+        return ui.card == key ? SlideAxis.offset(forSlide: ui.slide) : 0
     }
 
-    func slide(of key: String) -> Int { ui.selected == key ? ui.slide : 0 }
+    func slide(of key: String) -> Int { ui.card == key ? ui.slide : 0 }
     func isDragging(_ key: String) -> Bool { drag.map { $0.key == key && !$0.cancelled } ?? false }
 
-    /// A horizontal drag started on an entry: it becomes the selection; the card starts where it stands.
+    /// A horizontal drag started on an entry of the active tab or an expanded set-aside entry: it becomes the
+    /// selection; the card starts where it stands.
     func dragBegan(_ key: String) {
-        guard entries(ui.tab).contains(where: { $0.key == key }) else { return }
-        select(key)
+        if entries(ui.tab).contains(where: { $0.key == key }) {
+            select(key)
+        } else if ui.setAsideOpen, setAside.contains(where: { $0.key == key }) {
+            if ui.focus != .setAside(key) { ui.focus = .setAside(key); ui.slide = 0 }
+        } else {
+            return
+        }
         if ui.slide == 0 { options = makeOptions(clock(), settings.snooze) }
         drag = Drag(key: key, base: SlideAxis.offset(forSlide: ui.slide))
     }
 
     func dragChanged(_ key: String, translation: CGFloat) {
-        guard var d = drag, d.key == key, !d.cancelled, ui.selected == key else { return }
+        guard var d = drag, d.key == key, !d.cancelled, ui.card == key else { return }
         d.translation = translation
         drag = d
         let s = SlideAxis.slide(forOffset: d.position, optionCount: options.count)
@@ -787,7 +795,7 @@ final class PanelModel {
     func dragEnded(_ key: String, translation: CGFloat) {
         guard let d = drag, d.key == key else { return }
         drag = nil
-        guard !d.cancelled, ui.selected == key else { return }
+        guard !d.cancelled, ui.card == key else { return }
         let s = SlideAxis.slide(forOffset: d.base + translation, optionCount: options.count)
         let before = KeyReducer.normalized(ui, navContext)
         let (next, effect) = KeyReducer.release(ui, at: s, navContext)
@@ -806,7 +814,7 @@ final class PanelModel {
     func dragAbandoned(_ key: String) {
         guard let d = drag, d.key == key else { return }
         drag = nil
-        if !d.cancelled, ui.selected == key { ui.slide = 0 }
+        if !d.cancelled, ui.card == key { ui.slide = 0 }
     }
 
     /// Puts the selection on the entry with `key` (a banner was clicked): its tab, or the set-aside list when it is

@@ -272,7 +272,7 @@ enum SelfCheck {
     }
 
     /// Equal states, where a row with all fields nil counts as no row (as State.swift defines).
-    private static func same(_ a: [String: ItemState], _ b: [String: ItemState]) -> Bool {
+    static func same(_ a: [String: ItemState], _ b: [String: ItemState]) -> Bool {
         Set(a.keys).union(b.keys).allSatisfy { (a[$0] ?? ItemState(key: $0)) == (b[$0] ?? ItemState(key: $0)) }
     }
 

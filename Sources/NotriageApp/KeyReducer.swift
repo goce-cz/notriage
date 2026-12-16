@@ -78,6 +78,14 @@ struct UIState: Equatable {
         get { if case .entry(let k)? = focus { return k }; return nil }
         set { focus = newValue.map(Focus.entry) }
     }
+    /// The entry card the keyboard is on: a tab entry or an expanded set-aside entry (both slide, open, expand the
+    /// same way). nil on a "Start here" line, the set-aside row, or nothing.
+    var card: String? {
+        switch focus {
+        case .entry(let k)?, .setAside(let k)?: return k
+        default: return nil
+        }
+    }
     /// Where the selected entry's card stands on its one horizontal axis:
     /// -1 = done pending (card nudged left, "Done" in the gap on its right), 0 = at rest,
     /// n > 0 = snooze in progress with the n-th option as the pick (card nudged right, option labels on its left).
@@ -102,7 +110,7 @@ struct UIState: Equatable {
 struct NavContext: Equatable {
     var entries: [TriageTab: [String]]   // visible entry keys per tab, in display order (set-aside entries not included)
     var optionCount: Int
-    var collapsible: Set<String>         // entries with an "earlier events" row
+    var collapsible: Set<String>         // entries (tab or set-aside) with an "earlier events" row
     /// The jump target of each "Start here" line shown, top to bottom (its first visible entry).
     var startHere: [String] = []
     /// Set-aside entry keys in display order; the row at the bottom of every tab.
@@ -152,17 +160,21 @@ enum KeyReducer {
             s.selected = ctx.keys(s.tab).first
         case .right:
             // ... done <- rest -> option 1 -> option 2 ...: from done pending, Right goes back to rest.
-            if s.selected != nil { s.slide = s.slide < 0 ? 0 : min(ctx.optionCount, s.slide + 1) }
+            if s.card != nil { s.slide = s.slide < 0 ? 0 : min(ctx.optionCount, s.slide + 1) }
         case .left:
             // From a snooze, one option back (the first option goes back to rest); from rest, done pending.
-            if s.slide > 0 { s.slide -= 1 } else if s.selected != nil { s.slide = -1 }
+            if s.slide > 0 { s.slide -= 1 } else if s.card != nil { s.slide = -1 }
         case .escape:
             if s.slide != 0 { s.slide = 0 } else { return (s, .close) }
         case .enter:
             switch s.focus {
             case .summary(let n)?: return (jump(s, to: n, ctx), nil)
             case .setAsideHeader?: s.setAsideOpen.toggle(); return (s, nil)
-            case .setAside(let k)?: return (s, .open(k))
+            case .setAside(let k)?:
+                // A set-aside card confirms its slide like an entry; the focus then moves along the set-aside list.
+                if s.slide > 0 { return (removingSetAside(s, k, ctx), .snooze(k, s.slide - 1)) }
+                if s.slide < 0 { return (removingSetAside(s, k, ctx), .done(k)) }
+                return (s, .open(k))
             default: break
             }
             guard let sel = s.selected, let index else { return (s, nil) }
@@ -178,7 +190,7 @@ enum KeyReducer {
             return (removing(s, at: index, keys), .done(sel))
         case .space:
             if s.focus == .setAsideHeader { s.setAsideOpen.toggle(); return (s, nil) }
-            guard let sel = s.selected, ctx.collapsible.contains(sel) else { return (s, nil) }
+            guard let sel = s.card, ctx.collapsible.contains(sel) else { return (s, nil) }
             if s.expanded.contains(sel) { s.expanded.remove(sel) } else { s.expanded.insert(sel) }
         case .doneTab, .doneAll:
             // Like the other keys that act on entries, not while a snooze or a done is pending; nothing to mark, nothing happens.
@@ -219,7 +231,8 @@ enum KeyReducer {
         return s
     }
 
-    /// A set-aside row went (done, or back to its tab): the next row, else the previous one, else the first entry.
+    /// A set-aside card went (done, snoozed, or back to its tab): the next card, else the previous one, else the
+    /// list closes (and normalizing puts the focus on the first entry).
     private static func removingSetAside(_ state: UIState, _ key: String, _ ctx: NavContext) -> UIState {
         var s = state
         s.slide = 0

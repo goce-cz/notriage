@@ -110,17 +110,17 @@ struct StripButton: View {
     var help: String?
     let action: () -> Void
     @Environment(\.palette) private var p
-    @State private var hover = false
+    private let hover = State(initialValue: false)
 
     var body: some View {
         Button(action: action) {
             Text(title).font(.system(size: 11, weight: .medium)).foregroundStyle(p.t1)
                 .padding(.horizontal, 7).padding(.vertical, 2)
-                .background(RoundedRectangle(cornerRadius: 5).fill(hover ? p.line : p.chip))
+                .background(RoundedRectangle(cornerRadius: 5).fill(hover.wrappedValue ? p.line : p.chip))
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .onHover { hover = $0 }
+        .onHover { hover.wrappedValue = $0 }
         .help(help ?? title)
     }
 }
@@ -193,7 +193,8 @@ struct StackMarker: View {
     }
 }
 
-/// The muted row at the bottom of every tab: "5 updates set aside as unimportant", expandable into one-line rows.
+/// The muted row at the bottom of every tab: "5 updates set aside as unimportant". Expanded, the set-aside entries
+/// follow it as ordinary entry cards (the same view as in the tabs), each with the model's reason on an AI-marked line.
 struct SetAsideSection: View {
     let model: PanelModel
     var animated = true
@@ -217,23 +218,16 @@ struct SetAsideSection: View {
             .id(Self.headerID)
             .onTapGesture { model.toggleSetAside() }
             if model.ui.setAsideOpen {
+                let format = model.timeFormat
                 ForEach(rows, id: \.key) { row in
-                    SetAsideRow(row: row)
-                        .modifier(LowRowStyle(isSelected: model.ui.focus == .setAside(row.key)))
-                        .id(Self.rowID(row.key))
-                        .onTapGesture { model.clickSetAside(row.key, clickCount: Self.clickCount()) }
+                    PanelEntrySlot(model: model, entry: row.entry, format: format, setAside: row.reason)
                 }
             }
         }
     }
-
-    private static func clickCount() -> Int {
-        guard let e = NSApp.currentEvent, e.type == .leftMouseUp || e.type == .leftMouseDown else { return 1 }
-        return e.clickCount
-    }
 }
 
-/// `.lowhead` / `.lowrow`: 6 x 10 padding, rounded selection, 6 pt in from the panel edge.
+/// `.lowhead`: 6 x 10 padding, rounded selection, 6 pt in from the panel edge.
 private struct LowRowStyle: ViewModifier {
     let isSelected: Bool
     @Environment(\.palette) private var p
@@ -243,21 +237,5 @@ private struct LowRowStyle: ViewModifier {
             .background(RoundedRectangle(cornerRadius: 9).fill(isSelected ? p.sel : Color.clear))
             .padding(.horizontal, 6)
             .contentShape(Rectangle())
-    }
-}
-
-/// Small grey dot, title, the model's reason in grey, repo #number on the right; one line.
-struct SetAsideRow: View {
-    let row: SetAsideEntry
-    @Environment(\.palette) private var p
-    var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Circle().fill(p.grey).frame(width: 8, height: 8).alignmentGuide(.firstTextBaseline) { $0[.bottom] - 0.5 }
-            (Text(row.entry.title).foregroundColor(p.t1) + Text(row.reason.isEmpty ? "" : " · \(row.reason)"))
-                .font(.system(size: 13)).foregroundStyle(p.t2)
-                .lineLimit(1).truncationMode(.tail)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            Text(row.entry.ref).font(.system(size: 12)).foregroundStyle(p.t2).lineLimit(1).fixedSize()
-        }
     }
 }

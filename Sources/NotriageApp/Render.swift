@@ -92,22 +92,23 @@ enum Renderer {
         if let n = value("--select").flatMap(Int.init) {
             for _ in 0..<max(0, n - 1) { model.handle(.down) }
         }
-        if args.contains("--expand") { model.handle(.space) }
         // --summary N: the N-th "Start here" line selected. --set-aside: the set-aside row selected.
-        // --set-aside-open N: expanded, its N-th row selected (0: the row itself).
+        // --set-aside-open N: expanded, its N-th card selected (0: the row itself).
         if let n = value("--summary").flatMap(Int.init), model.startHere.indices.contains(n - 1) { model.ui.focus = .summary(n - 1) }
         if args.contains("--set-aside"), !model.setAside.isEmpty { model.ui.focus = .setAsideHeader }
         if let n = value("--set-aside-open").flatMap(Int.init), !model.setAside.isEmpty {
             model.ui.setAsideOpen = true
             model.ui.focus = model.setAside.indices.contains(n - 1) ? .setAside(model.setAside[n - 1].key) : .setAsideHeader
         }
+        // --expand: Space on the focus as it stands after --select / --set-aside-open (expands that card's earlier events).
+        if args.contains("--expand") { model.handle(.space) }
         // --snoozing N: N times Right; a negative N is Left instead (--snoozing -1: done pending). --done-pending: the same as -1.
         if let n = value("--snoozing").flatMap(Int.init) {
             for _ in 0..<abs(n) { model.handle(n < 0 ? .left : .right) }
         }
         if args.contains("--done-pending") { model.handle(.left) }
         // --drag DX: the selected entry mid-drag, the pointer DX points from where it started (negative: left).
-        if let dx = value("--drag").flatMap(Double.init), let key = model.ui.selected {
+        if let dx = value("--drag").flatMap(Double.init), let key = model.ui.card {
             model.dragBegan(key)
             model.dragChanged(key, translation: CGFloat(dx))
         }

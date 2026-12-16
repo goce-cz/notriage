@@ -256,11 +256,11 @@ private struct TableBlock: View {
 struct CappedHeight<Content: View>: View {
     var cap: CGFloat = 212
     @ViewBuilder let content: Content
-    @State private var expanded = RenderMode.expandBubbles
+    private let expanded = State(initialValue: RenderMode.expandBubbles)
     @Environment(\.palette) private var p
 
     var body: some View {
-        CappedLayout(cap: cap, slack: 30, expanded: expanded) {
+        CappedLayout(cap: cap, slack: 30, expanded: expanded.wrappedValue) {
             content
             VStack(spacing: 0) {
                 LinearGradient(colors: [p.bub.opacity(0), p.bub], startPoint: .top, endPoint: .bottom).frame(height: 30)
@@ -273,7 +273,7 @@ struct CappedHeight<Content: View>: View {
 
     private func toggle(_ label: String, chevron: String) -> some View {
         Button {
-            expanded.toggle()
+            expanded.wrappedValue.toggle()
         } label: {
             HStack(spacing: 3) {
                 Text(label)

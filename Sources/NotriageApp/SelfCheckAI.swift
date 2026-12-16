@@ -11,6 +11,7 @@ extension SelfCheck {
         aiFlow()
         aiStartHere()
         aiSetAside()
+        aiSetAsideCards()
         aiToggles()
         aiStrip()
     }
@@ -65,7 +66,39 @@ extension SelfCheck {
         (s, _) = KeyReducer.reduce(s, .enter, ctx); (s, _) = KeyReducer.reduce(s, .down, ctx)
         check(s.focus == .setAside("x"), "down into the rows")
         (s, e) = KeyReducer.reduce(s, .enter, ctx); check(e == .open("x"), "enter opens a row")
-        (s, e) = KeyReducer.reduce(s, .right, ctx); check(s.slide == 0 && e == nil, "no snooze on a row")
+        // a set-aside card slides like an entry: right snoozes, left is done pending, Esc goes back to rest
+        (s, e) = KeyReducer.reduce(s, .right, ctx); check(s.slide == 1 && s.focus == .setAside("x") && e == nil, "right on a set-aside card: snooze, first option")
+        (s, _) = KeyReducer.reduce(s, .right, ctx); check(s.slide == 2, "right again: the next option")
+        (s, _) = KeyReducer.reduce(s, .left, ctx); (s, _) = KeyReducer.reduce(s, .left, ctx); check(s.slide == 0, "left back to rest")
+        (s, _) = KeyReducer.reduce(s, .left, ctx); check(s.isDonePending && s.focus == .setAside("x"), "left from rest: done pending")
+        (s, e) = KeyReducer.reduce(s, .escape, ctx); check(s.slide == 0 && e == nil && s.focus == .setAside("x"), "esc cancels the slide, keeps the card")
+        (s, e) = KeyReducer.reduce(s, .escape, ctx); check(e == .close, "esc at rest closes")
+        var slid = s
+        (slid, _) = KeyReducer.reduce(slid, .right, ctx); (slid, _) = KeyReducer.reduce(slid, .right, ctx)
+        (slid, e) = KeyReducer.reduce(slid, .enter, ctx); check(e == .snooze("x", 1) && slid.focus == .setAside("y") && slid.slide == 0, "enter confirms the snooze, focus on the next card")
+        (slid, e) = KeyReducer.reduce(s, .left, ctx); (slid, e) = KeyReducer.reduce(slid, .enter, ctx)
+        check(e == .done("x") && slid.focus == .setAside("y"), "enter on done pending: done, the next card")
+        (slid, e) = KeyReducer.release(s, at: 3, ctx); check(e == .snooze("x", 2) && slid.focus == .setAside("y"), "drag released at the third option: snooze")
+        (slid, e) = KeyReducer.release(s, at: -1, ctx); check(e == .done("x"), "drag released at done: done")
+        (slid, e) = KeyReducer.release(s, at: 0, ctx); check(e == nil && slid.focus == .setAside("x"), "drag released at rest: nothing")
+        var lastCard = s; lastCard.focus = .setAside("y"); lastCard.slide = 1
+        (slid, e) = KeyReducer.reduce(lastCard, .enter, ctx); check(e == .snooze("y", 0) && slid.focus == .setAside("x"), "snooze the last card: the previous one")
+        var only = UIState(); only.setAsideOpen = true; only.focus = .setAside("x"); only.slide = -1
+        let one = NavContext(entries: ctx.entries, optionCount: 3, collapsible: [], startHere: [], setAside: ["x"])
+        (slid, e) = KeyReducer.reduce(only, .enter, one); check(e == .done("x") && !slid.setAsideOpen && slid.focus == nil, "the only card goes: the section closes")
+        var moving = s; moving.slide = 2
+        (moving, _) = KeyReducer.reduce(moving, .down, ctx); check(moving.focus == .setAside("y") && moving.slide == 0, "down cancels the slide")
+        (moving, _) = KeyReducer.reduce(moving, .up, ctx); (moving, _) = KeyReducer.reduce(moving, .up, ctx); check(moving.focus == .setAsideHeader, "up from the first card: the header")
+        (moving, _) = KeyReducer.reduce(moving, .right, ctx); check(moving.slide == 0, "no slide on the header")
+        let expandable = NavContext(entries: ctx.entries, optionCount: 3, collapsible: ["x"], startHere: [], setAside: ["x", "y"])
+        var sp = s
+        (sp, e) = KeyReducer.reduce(sp, .space, expandable); check(sp.expanded == ["x"] && sp.setAsideOpen && e == nil, "space expands a set-aside card's earlier events")
+        (sp, _) = KeyReducer.reduce(sp, .space, expandable); check(sp.expanded.isEmpty && sp.setAsideOpen, "space again collapses it, the section stays open")
+        sp.focus = .setAside("y")
+        (sp, _) = KeyReducer.reduce(sp, .space, expandable); check(sp.expanded.isEmpty, "space on a card with nothing hidden: nothing")
+        (sp, e) = KeyReducer.reduce(s, .undo, ctx); check(e == .undo && sp.focus == .setAside("x"), "cmd-z on a card: undo")
+        var rSliding = s; rSliding.slide = 2
+        (rSliding, e) = KeyReducer.reduce(rSliding, .returnToTab, ctx); check(e == .returnToTab("x") && rSliding.slide == 0 && rSliding.focus == .setAside("y"), "R while sliding: back to its tab, slide reset")
         (s, _) = KeyReducer.reduce(s, .down, ctx); (s, _) = KeyReducer.reduce(s, .down, ctx); check(s.focus == .setAside("y"), "down stops at the last row")
         (s, e) = KeyReducer.reduce(s, .delete, ctx); check(e == .done("y") && s.focus == .setAside("x"), "backspace: done, the previous row")
         (s, e) = KeyReducer.reduce(s, .returnToTab, ctx); check(e == .returnToTab("x") && s.focus == .setAside("y"), "R: back to its tab, the next row")
@@ -143,6 +176,113 @@ extension SelfCheck {
         d.dragBegan("acme/web#1482"); d.dragChanged("acme/web#1482", translation: 40)
         d.handle(.startHere(1))
         check(d.ui.tab == .direct && d.ui.selected == "acme/web#1482" && d.ui.slide == 0, "no jump during a drag")
+    }
+
+    /// Expanded set-aside entries are ordinary cards: they slide (snooze, done), expand, open, and the focus moves on.
+    private static func aiSetAsideCards() {
+        let (m, _) = aiModel()
+        var opened: [String] = []
+        var closed = 0
+        m.onOpenURL = { opened.append($0) }
+        m.onClose = { closed += 1 }
+        let start = m.states
+        let a = "acme/web#1444", b = "acme/api#870", c = "acme/web#1431"
+        m.ui.setAsideOpen = true
+        m.ui.focus = .setAside(a)
+        check(m.ui.card == a && m.ui.selected == nil, "a set-aside card is the card, not a tab selection")
+        check(!m.timeline(for: m.setAside[0].entry).isEmpty, "set-aside entries have their timeline")
+        // right: snooze in progress; the card moves
+        m.handle(.right)
+        check(m.ui.snoozeStep == 1 && m.slide(of: a) == 1 && m.cardOffset(a) == SlideAxis.offset(forSlide: 1) && m.ui.focus == .setAside(a), "right: snooze on a set-aside card")
+        m.handle(.right)
+        let pick = m.options[1]
+        m.handle(.enter)
+        check(m.states[a]?.snoozedUntil == pick.until && m.toast?.text == "Snoozed until \(inSentence(pick.label))", "enter confirms the snooze")
+        check(m.setAside.count == 4 && !m.setAside.contains { $0.key == a } && m.ui.focus == .setAside(b) && m.ui.slide == 0, "snoozed: leaves the list and the count, next card focused")
+        let counts = TriageTab.allCases.map { m.entries($0).count }
+        check(counts == [2, 6, 3, 2, 2], "tab counts unchanged by a set-aside snooze \(counts)")
+        m.handle(.undo)
+        check(same(m.states, start) && m.setAside.count == 5 && m.ui.focus == .setAside(a) && m.ui.setAsideOpen, "undo: back in the list and focused")
+        // left: done pending; Esc cancels, a second Esc closes
+        m.handle(.left)
+        check(m.ui.isDonePending && m.cardOffset(a) == SlideAxis.offset(forSlide: -1), "left: done pending on a set-aside card")
+        m.handle(.escape)
+        check(m.ui.slide == 0 && closed == 0 && m.ui.focus == .setAside(a), "esc cancels the slide, the panel stays")
+        m.handle(.left); m.handle(.enter)
+        check(m.states[a]?.doneAt == DemoData.now && m.setAside.count == 4 && m.ui.focus == .setAside(b), "left, enter: done, next card")
+        m.handle(.undo)
+        // Backspace: done, next card
+        m.handle(.delete)
+        check(m.states[a]?.doneAt != nil && m.ui.focus == .setAside(b), "backspace: done, next card")
+        m.handle(.undo)
+        check(same(m.states, start) && m.ui.focus == .setAside(a), "undo after backspace")
+        // Enter at rest opens; a double click opens; a single click selects and keeps the slide of the same card
+        m.handle(.enter)
+        check(opened == ["https://github.com/acme/web/pull/1444"] && m.setAside.count == 5, "enter opens on GitHub")
+        m.clickSetAside(b, clickCount: 1)
+        check(m.ui.focus == .setAside(b) && opened.count == 1, "click selects")
+        m.handle(.right); m.clickSetAside(b, clickCount: 1)
+        check(m.ui.slide == 1, "click on the sliding card keeps its slide")
+        m.clickSetAside(c, clickCount: 1)
+        check(m.ui.slide == 0 && m.ui.focus == .setAside(c), "click on another card cancels the slide")
+        m.clickSetAside(c, clickCount: 2)
+        check(opened.last == "https://github.com/acme/web/pull/1431" && m.ui.focus == .setAside(c), "double click opens")
+        // drag: right to the first option and let go snoozes; focus moves on
+        m.dragBegan(b)
+        check(m.ui.focus == .setAside(b) && m.isDragging(b), "a drag focuses the set-aside card")
+        m.dragChanged(b, translation: 30)
+        check(m.ui.slide == 1 && m.cardOffset(b) == 30, "mid drag: the card follows 1:1")
+        m.dragEnded(b, translation: 30)
+        check(m.states[b]?.snoozedUntil == m.options[0].until && m.ui.focus == .setAside(c) && m.drag == nil, "drag release snoozes, next card")
+        m.handle(.undo)
+        m.dragBegan(b); m.dragChanged(b, translation: -45); m.dragEnded(b, translation: -45)
+        check(m.states[b]?.doneAt != nil && m.ui.focus == .setAside(c), "drag left: done")
+        m.handle(.undo)
+        m.dragBegan(b); m.dragChanged(b, translation: 60); m.handle(.escape)
+        check(m.ui.slide == 0 && m.drag?.cancelled == true && closed == 0, "esc during a drag: back to rest")
+        m.dragEnded(b, translation: 60)
+        check(same(m.states, start), "the cancelled drag does nothing")
+        // collapsed section: no drag on its entries
+        m.ui.setAsideOpen = false
+        m.dragBegan(a)
+        check(m.drag == nil, "a collapsed set-aside entry cannot be dragged")
+        m.ui.setAsideOpen = true
+        // R: back to its tab, next card
+        m.ui.focus = .setAside(b)
+        m.handle(.returnToTab)
+        check(m.entries(.assigned).contains { $0.key == b } && m.ui.focus == .setAside(c), "R: back to its tab, next card")
+        // the last card snoozed: the previous; the only one gone: the section closes
+        let (z, _) = aiModel()
+        z.ui.setAsideOpen = true
+        z.ui.focus = .setAside(z.setAside[4].key)
+        let prev = z.setAside[3].key
+        z.handle(.right); z.handle(.enter)
+        check(z.ui.focus == .setAside(prev) && z.setAside.count == 4, "the last card snoozed: the previous one")
+        while z.setAside.count > 1 { z.handle(.delete) }
+        z.handle(.right); z.handle(.enter)
+        check(z.setAside.isEmpty && !z.ui.setAsideOpen && z.ui.selected == z.entries(z.ui.tab).first?.key, "the only card snoozed: the section closes")
+        // Space on a set-aside card with hidden events: its earlier events open and close
+        var data = DemoData.panelData
+        let base = DemoData.at(0, "07:00")
+        data.timelines[a] = (0..<9).map { i in
+            TimelineEvent(id: "x\(i)", kind: .pushed, actor: "dependabot", at: base.addingTimeInterval(Double(i) * 60), detail: "force-pushed")
+        }
+        let (x, _) = aiModel()
+        x.apply(data)   // the insights held stay while the newer generation (never answered here) runs
+        guard x.setAside.first?.key == a else { check(false, "set-aside list kept after a reload"); return }
+        x.ui.setAsideOpen = true
+        x.ui.focus = .setAside(a)
+        let entry = x.setAside[0].entry
+        let collapsed = x.timeline(for: entry)
+        check(x.selectedIsCollapsible && collapsed.collapsible && collapsed.rows.contains { if case .earlier = $0 { return true }; return false },
+              "a long set-aside timeline has the earlier-events row")
+        x.handle(.space)
+        check(x.ui.expanded.contains(a) && x.timeline(for: entry).rows.count == 9, "space expands the set-aside card")
+        x.handle(.space)
+        check(!x.ui.expanded.contains(a) && x.ui.focus == .setAside(a), "space collapses it again")
+        x.ui.focus = .setAside(b)
+        x.handle(.space)
+        check(x.ui.expanded.isEmpty && !x.selectedIsCollapsible, "space on a short card: nothing")
     }
 
     private static func aiSetAside() {

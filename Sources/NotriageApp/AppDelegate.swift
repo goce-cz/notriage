@@ -289,7 +289,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     /// The entry under the pointer, if the swipe may start there: inside the list's scroll view, not inside a
-    /// scroll view that can scroll sideways (a wide code block or table), and over an entry of the active tab.
+    /// scroll view that can scroll sideways (a wide code block or table), and over an entry of the active tab or an
+    /// expanded set-aside entry.
     private func entryKey(at event: NSEvent) -> String? {
         guard let content = panel.contentView else { return nil }
         let inSuper = content.superview?.convert(event.locationInWindow, from: nil) ?? event.locationInWindow
@@ -306,7 +307,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         guard inList else { return nil }
         let p = content.convert(event.locationInWindow, from: nil)
         let point = CGPoint(x: p.x, y: content.isFlipped ? p.y : content.bounds.height - p.y)
-        let keys = Set(model.entries(model.ui.tab).map(\.key))
+        var keys = Set(model.entries(model.ui.tab).map(\.key))
+        if model.ui.setAsideOpen { keys.formUnion(model.setAside.map(\.key)) }
         return model.entryFrames.first { keys.contains($0.key) && $0.value.contains(point) }?.key
     }
 

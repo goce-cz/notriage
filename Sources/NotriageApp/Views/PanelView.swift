@@ -75,26 +75,7 @@ struct PanelView: View {
                 EmptyState()
             }
             ForEach(entries, id: \.key) { e in
-                let key = e.key
-                EntrySlot(entry: e, timeline: model.timeline(for: e), format: format,
-                          isSelected: model.ui.selected == key, slide: model.slide(of: key), offset: model.cardOffset(key),
-                          isDragging: model.isDragging(key), optionLabels: model.optionLabels,
-                          onToggleEarlier: { model.select(key); model.handle(.space) },
-                          onPickSlide: { model.pickSlide($0) },
-                          onTap: { clicks in
-                              let since = model.linkOpenedAt.map { ProcessInfo.processInfo.systemUptime - $0 }
-                              if DoubleClick.opensEntry(clickCount: clicks, secondsSinceLinkOpened: since) {
-                                  model.doubleClick(key)
-                              } else {
-                                  model.select(key)
-                              }
-                          },
-                          drag: SlideDragHandlers(began: { model.dragBegan(key) },
-                                                  changed: { model.dragChanged(key, translation: $0) },
-                                                  ended: { model.dragEnded(key, translation: $0) },
-                                                  abandoned: { model.dragAbandoned(key) }))
-                    .id(key)
-                    .background(GeometryReader { g in Color.clear.preference(key: EntryFramesKey.self, value: [key: g.frame(in: .global)]) })
+                PanelEntrySlot(model: model, entry: e, format: format)
             }
             if !model.setAside.isEmpty && !model.isSyncing { SetAsideSection(model: model, animated: scrolls) }
         }
@@ -109,12 +90,55 @@ struct PanelView: View {
     }
 }
 
+/// One entry card wired to the model: a tab entry, or (`setAside` given) an entry the model set aside, shown in the
+/// expanded set-aside section with the model's reason. Both slide, open, expand and report their frame the same way;
+/// only selecting differs (a set-aside card is focused as `.setAside`).
+struct PanelEntrySlot: View {
+    let model: PanelModel
+    let entry: Entry
+    let format: TimeFormat
+    /// The model's reason, for an entry shown in the set-aside section (nil for a tab entry).
+    var setAside: String?
+
+    var body: some View {
+        let key = entry.key
+        let aside = setAside != nil
+        EntrySlot(entry: entry, timeline: model.timeline(for: entry), format: format,
+                  isSelected: model.ui.card == key, slide: model.slide(of: key), offset: model.cardOffset(key),
+                  isDragging: model.isDragging(key), optionLabels: model.optionLabels, aiNote: setAside,
+                  onToggleEarlier: { select(key, aside); model.handle(.space) },
+                  onPickSlide: { model.pickSlide($0) },
+                  onTap: { clicks in
+                      let since = model.linkOpenedAt.map { ProcessInfo.processInfo.systemUptime - $0 }
+                      let opens = DoubleClick.opensEntry(clickCount: clicks, secondsSinceLinkOpened: since)
+                      if aside {
+                          model.clickSetAside(key, clickCount: opens ? 2 : 1)
+                      } else if opens {
+                          model.doubleClick(key)
+                      } else {
+                          model.select(key)
+                      }
+                  },
+                  drag: SlideDragHandlers(began: { model.dragBegan(key) },
+                                          changed: { model.dragChanged(key, translation: $0) },
+                                          ended: { model.dragEnded(key, translation: $0) },
+                                          abandoned: { model.dragAbandoned(key) }))
+            .id(aside ? SetAsideSection.rowID(key) : key)
+            .background(GeometryReader { g in Color.clear.preference(key: EntryFramesKey.self, value: [key: g.frame(in: .global)]) })
+    }
+
+    private func select(_ key: String, _ aside: Bool) {
+        if aside { model.clickSetAside(key, clickCount: 1) } else { model.select(key) }
+    }
+}
+
 private struct ListHeightKey: PreferenceKey {
     static let defaultValue: CGFloat = 0
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
 }
 
-private struct EntryFramesKey: PreferenceKey {
+/// Each card's frame in the window, for finding the card under a trackpad swipe.
+struct EntryFramesKey: PreferenceKey {
     static let defaultValue: [String: CGRect] = [:]
     static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) { value.merge(nextValue()) { $1 } }
 }
@@ -240,17 +264,16 @@ struct BottomBar: View {
             hint("↵", "Go to entry", .enter)
         } else if ui.focus == .setAsideHeader {
             hint("↵", ui.setAsideOpen ? "Collapse" : "Expand", .enter)
-        } else if case .setAside? = ui.focus {
-            if showOpen { hint("↵", "Open", .enter) }
-            hint("⌫", "Done", .delete)
-            hint("R", "Return to tab", .returnToTab)
-            if model.canUndo { hint("⌘Z", "Undo", .undo) }
-        } else if ui.selected != nil {
+        } else if let card = ui.card {
+            // A tab entry or a set-aside card: the same hints; a set-aside card adds R and leaves out the tab-wide
+            // done (it would not take the set-aside entries).
+            let aside = ui.selected == nil
             hint("→", "Snooze", .right)
             if showOpen { hint("↵", "Open", .enter) }
-            if model.selectedIsCollapsible { hint("space", ui.selected.map { ui.expanded.contains($0) } == true ? "Collapse" : "Expand", .space) }
+            if model.selectedIsCollapsible { hint("space", ui.expanded.contains(card) ? "Collapse" : "Expand", .space) }
             hint("⌫", "Done", .delete)
-            if model.showsTabDoneHint { hint("⇧⌫", "All done", .doneTab) }
+            if aside { hint("R", "Return to tab", .returnToTab) }
+            if !aside && model.showsTabDoneHint { hint("⇧⌫", "All done", .doneTab) }
             if model.canUndo { hint("⌘Z", "Undo", .undo) }
         } else if model.canUndo {
             hint("⌘Z", "Undo", .undo)

@@ -16,13 +16,15 @@ struct EntrySlot: View {
     let offset: CGFloat
     let isDragging: Bool
     let optionLabels: [String]
+    /// The model's reason for setting this entry aside (set-aside cards only; see `EntryRow.aiNote`).
+    var aiNote: String?
     var onToggleEarlier: () -> Void = {}
     /// A click on a label in the gap: an option (n > 0) or Done (-1).
     var onPickSlide: (Int) -> Void = { _ in }
     var onTap: (_ clickCount: Int) -> Void = { _ in }
     var drag = SlideDragHandlers()
 
-    @State private var axis = SlideAxis.Axis.undecided
+    private let axis = State(initialValue: SlideAxis.Axis.undecided)
     @GestureState private var gestureActive = false
 
     var body: some View {
@@ -39,7 +41,7 @@ struct EntrySlot: View {
                     .frame(maxWidth: .infinity, maxHeight: 0, alignment: .topTrailing)
                     .transition(.opacity)
             }
-            EntryRow(entry: entry, timeline: timeline, format: format, isSelected: isSelected, onToggleEarlier: onToggleEarlier)
+            EntryRow(entry: entry, timeline: timeline, format: format, isSelected: isSelected, aiNote: aiNote, onToggleEarlier: onToggleEarlier)
                 .offset(x: offset)
         }
         // The labels take no room of their own: the slot keeps the card's height, so sliding never moves the
@@ -59,22 +61,22 @@ struct EntrySlot: View {
             DragGesture(minimumDistance: SlideAxis.minimumDrag, coordinateSpace: .global)
                 .updating($gestureActive) { _, active, _ in active = true }
                 .onChanged { v in
-                    if axis == .undecided {
-                        axis = SlideAxis.axis(v.translation.width, v.translation.height)
-                        if axis == .horizontal { drag.began() }
+                    if axis.wrappedValue == .undecided {
+                        axis.wrappedValue = SlideAxis.axis(v.translation.width, v.translation.height)
+                        if axis.wrappedValue == .horizontal { drag.began() }
                     }
-                    if axis == .horizontal { drag.changed(v.translation.width) }
+                    if axis.wrappedValue == .horizontal { drag.changed(v.translation.width) }
                 }
                 .onEnded { v in
-                    if axis == .horizontal { drag.ended(v.translation.width) }
-                    axis = .undecided
+                    if axis.wrappedValue == .horizontal { drag.ended(v.translation.width) }
+                    axis.wrappedValue = .undecided
                 }
         )
         .onChange(of: gestureActive) { _, active in
             guard !active else { return }
             // Ended normally: onEnded has run (or runs in this same pass) and the model's drag is gone, so this is
             // a no-op. Cancelled without an end: the card goes back to rest.
-            axis = .undecided
+            axis.wrappedValue = .undecided
             DispatchQueue.main.async { drag.abandoned() }
         }
     }
@@ -147,12 +149,14 @@ struct VerticalLabel: View {
     }
 }
 
-/// Dot, title, age, the grey reason line, then the timeline.
+/// Dot, title, age, the grey reason line, (for a set-aside entry) the model's reason with the AI mark, then the timeline.
 struct EntryRow: View {
     let entry: Entry
     let timeline: EntryTimeline
     let format: TimeFormat
     let isSelected: Bool
+    /// Why the model set this entry aside: one small muted line under the reason line, marked AI. nil or empty: no line.
+    var aiNote: String?
     var onToggleEarlier: () -> Void = {}
     @Environment(\.palette) private var p
 
@@ -168,6 +172,15 @@ struct EntryRow: View {
                 }
                 Text("\(entry.reason) · \(entry.ref)").font(.system(size: 13)).foregroundStyle(p.t2)
                     .fixedSize(horizontal: false, vertical: true)
+                if let aiNote, !aiNote.isEmpty {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        AIMark()
+                        Text(aiNote).font(.system(size: 12)).foregroundStyle(p.t2)
+                            .lineLimit(1).truncationMode(.tail)
+                            .help(aiNote)
+                    }
+                    .padding(.top, 3)
+                }
                 if !timeline.isEmpty {
                     TimelineView(timeline: timeline, format: format, onToggleEarlier: onToggleEarlier).padding(.top, 10)
                 }

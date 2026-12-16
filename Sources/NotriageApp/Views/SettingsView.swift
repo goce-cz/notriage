@@ -430,13 +430,13 @@ private struct GeneralSection: View {
 /// (another app owns the combination, or the key pressed while recording is not allowed).
 private struct ShortcutRow: View {
     let c: SettingsController
-    @State private var recording = false
-    @State private var rejection: String?
+    private let recording = State(initialValue: false)
+    private let rejection = State(initialValue: String?.none)
 
     var body: some View {
         let shortcut = c.settings.shortcuts.togglePanel
-        let isRecording = recording || c.previewRecording
-        let line = isRecording ? (rejection ?? c.previewRejection) : c.hotKey.warning
+        let isRecording = recording.wrappedValue || c.previewRecording
+        let line = isRecording ? (rejection.wrappedValue ?? c.previewRejection) : c.hotKey.warning
         LabeledContent {
             VStack(alignment: .trailing, spacing: 5) {
                 HStack(spacing: 6) {
@@ -474,8 +474,8 @@ private struct ShortcutRow: View {
 
     /// While recording, the current global shortcut is off, so pressing it records instead of toggling the panel.
     private func recordingChanged(_ on: Bool) {
-        recording = on
-        rejection = nil
+        recording.wrappedValue = on
+        rejection.wrappedValue = nil
         if on { c.hotKey.suspend() } else { c.hotKey.resume() }
     }
 
@@ -483,7 +483,7 @@ private struct ShortcutRow: View {
         switch o {
         case .record(let s): c.update { $0.shortcuts.togglePanel = s }
         case .clear: c.update { $0.shortcuts.togglePanel = nil }
-        case .reject(let p): rejection = p.message
+        case .reject(let p): rejection.wrappedValue = p.message
         case .cancel, .ignore: break
         }
     }
