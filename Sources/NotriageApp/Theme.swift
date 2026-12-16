@@ -63,5 +63,4 @@ enum Metrics {
     static let panelWidth: CGFloat = 620
     static let panelRadius: CGFloat = 14
     static let snoozeLabelWidth: CGFloat = 24
-    static let snoozeSlotMinHeight: CGFloat = 104
 }

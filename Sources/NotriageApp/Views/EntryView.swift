@@ -29,19 +29,22 @@ struct EntrySlot: View {
         ZStack(alignment: .topLeading) {
             if slide > 0 {
                 SnoozeLabels(labels: optionLabels, step: slide, onPick: onPickSlide)
-                    .padding(.leading, 10).padding(.top, 12)
+                    .padding(.leading, 10).padding(.top, 6)
+                    .frame(maxWidth: .infinity, maxHeight: 0, alignment: .topLeading)
                     .transition(.opacity)
             }
             if slide < 0 {
                 DoneLabel(onPick: { onPickSlide(-1) })
-                    .padding(.trailing, 10).padding(.top, 12)
-                    .frame(maxWidth: .infinity, alignment: .topTrailing)
+                    .padding(.trailing, 10).padding(.top, 6)
+                    .frame(maxWidth: .infinity, maxHeight: 0, alignment: .topTrailing)
                     .transition(.opacity)
             }
             EntryRow(entry: entry, timeline: timeline, format: format, isSelected: isSelected, onToggleEarlier: onToggleEarlier)
                 .offset(x: offset)
         }
-        .frame(minHeight: slide != 0 ? Metrics.snoozeSlotMinHeight : 0, alignment: .top)
+        // The labels take no room of their own: the slot keeps the card's height, so sliding never moves the
+        // entries below, and a label longer than a short card is cut at the card's bottom edge.
+        .clipped()
         // Keys and the snap on release animate; while the pointer drives the card it follows 1:1.
         .animation(isDragging ? nil : .easeOut(duration: 0.16), value: offset)
         .animation(isDragging ? nil : .easeOut(duration: 0.16), value: slide)
