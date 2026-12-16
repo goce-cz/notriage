@@ -11,7 +11,8 @@ struct PanelView: View {
     var onHeightChange: (CGFloat) -> Void = { _ in }
 
     @Environment(\.colorScheme) private var scheme
-    @State private var listHeight: CGFloat = 0
+    /// Plain `State` storage, not `@State`: on the macOS 27 SDK that is a macro whose plugin ships only with Xcode.
+    private let listHeight = State(initialValue: CGFloat(0))
 
     /// Tab bar + key bar + a possible error line.
     private let chromeAllowance: CGFloat = 110
@@ -27,8 +28,8 @@ struct PanelView: View {
                         list.background(GeometryReader { g in Color.clear.preference(key: ListHeightKey.self, value: g.size.height) })
                     }
                     .scrollIndicators(.automatic)
-                    .frame(height: min(listHeight, max(120, maxHeight - chromeAllowance - StartHereBlock.heightEstimate(model))))
-                    .onPreferenceChange(ListHeightKey.self) { listHeight = $0 }
+                    .frame(height: min(listHeight.wrappedValue, max(120, maxHeight - chromeAllowance - StartHereBlock.heightEstimate(model))))
+                    .onPreferenceChange(ListHeightKey.self) { listHeight.wrappedValue = $0 }
                     .onChange(of: model.ui.focus) { _, focus in
                         guard let id = focus.flatMap(Self.scrollID) else { return }
                         withAnimation(.easeOut(duration: 0.12)) { proxy.scrollTo(id) }
