@@ -1,8 +1,8 @@
 import Foundation
 
 // Fetches everything the rules need from GitHub by shelling out to the `gh` CLI.
-// Read-only: one GraphQL document for the viewer and the four searches, REST calls for
-// team members, unread notifications and the details of mentioned PRs/issues.
+// Read-only: one GraphQL request per search (run in parallel), REST calls for team members and
+// unread notifications, and batched GraphQL lookups of mentioned PRs/issues.
 
 /// Errors raised while talking to GitHub through `gh`.
 public enum GitHubError: Error, CustomStringConvertible {
@@ -12,6 +12,7 @@ public enum GitHubError: Error, CustomStringConvertible {
     case graphQL([String])
     /// The GraphQL allowance is (nearly) used up; no request was made, or GitHub refused it.
     case rateLimited(resetAt: Date?, exhausted: Bool)
+    case timedOut(command: String, seconds: Int)
 
     public var description: String {
         switch self {
@@ -26,6 +27,8 @@ public enum GitHubError: Error, CustomStringConvertible {
             return "GitHub GraphQL error: \(messages.joined(separator: "; "))"
         case .rateLimited(let resetAt, let exhausted):
             return rateLimitMessage(resetAt: resetAt, exhausted: exhausted)
+        case .timedOut(let command, let seconds):
+            return "`\(command)` did not finish within \(seconds) s and was stopped"
         }
     }
 }
@@ -124,6 +127,10 @@ func childPath(_ inherited: String?) -> String {
     return dirs.joined(separator: ":")
 }
 
+/// A gh call still running after this long is stopped, so one stalled request cannot hold up a
+/// refresh for good. Generous because `gh api notifications --paginate` reads every page in one call.
+let ghTimeout = 90
+
 func runGH(_ args: [String]) throws -> GHResult {
     guard let gh = ghLocation.path else {
         throw GitHubError.ghNotRunnable("gh not found; looked at \(ghLocation.tried.joined(separator: ", ")). Set NOTRIAGE_GH to its full path.")
@@ -142,10 +149,16 @@ func runGH(_ args: [String]) throws -> GHResult {
     process.standardError = err
     process.standardInput = FileHandle.nullDevice
     do { try process.run() } catch { throw GitHubError.ghNotRunnable("\(gh): \(error.localizedDescription)") }
+    let stop = DispatchWorkItem { process.terminate() }
+    DispatchQueue.global().asyncAfter(deadline: .now() + .seconds(ghTimeout), execute: stop)
     let errDrain = PipeDrain(err.fileHandleForReading)
     let stdout = out.fileHandleForReading.readDataToEndOfFile()
     let stderr = String(decoding: errDrain.wait(), as: UTF8.self)
     process.waitUntilExit()
+    stop.cancel()
+    if process.terminationReason == .uncaughtSignal && process.terminationStatus == SIGTERM {
+        throw GitHubError.timedOut(command: commandLine(args), seconds: ghTimeout)
+    }
     if process.terminationStatus == 127 {
         throw GitHubError.ghNotRunnable(stderr.trimmingCharacters(in: .whitespacesAndNewlines))
     }
@@ -576,28 +589,37 @@ private func runSearches(_ sizes: PageSizes) throws -> (viewer: String, items: [
         if count == 0 { searches[index].finished = true }
     }
 
-    // Each round asks only for the searches that still have pages.
-    while searches.contains(where: { !$0.finished }) {
-        let pending = searches.indices.filter { !searches[$0].finished }
-        let document = searchDocument(pending.map {
-            (searches[$0].alias, searches[$0].query, searches[$0].cursor,
-             searchPageFirst(issueCount: searches[$0].issueCount, fetched: searches[$0].nodes.count, pageSize: sizes.search))
-        }, sizes: sizes)
-        let data = try runGraphQL(document, as: SearchData.self)
-        for index in pending {
-            // A search that came back null (its error was already printed) stops here.
-            guard let page = data.result(for: searches[index].alias) else { searches[index].finished = true; continue }
-            let nodes = (page.nodes ?? []).compactMap { $0 }
-            searches[index].issueCount = page.issueCount
-            searches[index].nodes += nodes
-            let previous = searches[index].cursor
-            if page.pageInfo?.hasNextPage == true, let cursor = page.pageInfo?.endCursor, cursor != previous, !nodes.isEmpty {
-                searches[index].cursor = cursor
-            } else {
-                searches[index].finished = true
+    // One request per search that has results, all at once: asked for together in one document they
+    // can take long enough for GitHub to give up with a 504.
+    let initial = searches
+    var failure: Error?
+    let lock = NSLock()
+    DispatchQueue.concurrentPerform(iterations: initial.count) { index in
+        var search = initial[index]
+        do {
+            while !search.finished {
+                let first = searchPageFirst(issueCount: search.issueCount, fetched: search.nodes.count, pageSize: sizes.search)
+                let document = searchDocument([(search.alias, search.query, search.cursor, first)], sizes: sizes)
+                let data = try runGraphQL(document, as: SearchData.self)
+                // A search that came back null (its error was already printed) stops here.
+                guard let page = data.result(for: search.alias) else { search.finished = true; break }
+                let nodes = (page.nodes ?? []).compactMap { $0 }
+                search.issueCount = page.issueCount
+                search.nodes += nodes
+                let previous = search.cursor
+                if page.pageInfo?.hasNextPage == true, let cursor = page.pageInfo?.endCursor, cursor != previous, !nodes.isEmpty {
+                    search.cursor = cursor
+                } else {
+                    search.finished = true
+                }
             }
+        } catch {
+            lock.withLock { if failure == nil { failure = error } }
+            return
         }
+        lock.withLock { searches[index] = search }
     }
+    if let failure { throw failure }
     guard let viewer else { throw GitHubError.badResponse(command: "gh api graphql", detail: "no viewer login") }
 
     for search in searches where search.issueCount > search.nodes.count {
@@ -684,7 +706,7 @@ private func fetchTeamMembers(for items: [Item]) -> [String: [String]] {
 // MARK: - Mentions
 
 private struct Notification: Decodable {
-    struct Subject: Decodable { var title: String; var url: String?; var type: String }
+    struct Subject: Decodable { var title: String?; var url: String?; var type: String } // title is null for some workflow runs
     struct Repo: Decodable { var full_name: String; var html_url: String }
     var reason: String
     var unread: Bool
@@ -693,17 +715,12 @@ private struct Notification: Decodable {
     var repository: Repo
 }
 
-private struct SubjectDetail: Decodable {
-    var state: String?   // "open" or "closed"; a merged pull request is "closed"
-    var draft: Bool?
-    var user: Login?
-}
-
 private func fetchMentions(items: [Item]) throws -> [Mention] {
     // The endpoint returns unread notifications only (all=false is the default).
     let pages = try ghJSON([[Notification]].self, ["api", "notifications", "--paginate", "--slurp"])
     let byRef = Dictionary(items.map { ($0.ref, $0) }, uniquingKeysWith: { first, _ in first })
     var mentions: [Mention] = []
+    var unknown: [Int] = [] // indices of mentions whose subject is not among the fetched items
     for n in pages.flatMap({ $0 }) where n.unread {
         let isDirect: Bool
         switch n.reason {
@@ -711,28 +728,91 @@ private func fetchMentions(items: [Item]) throws -> [Mention] {
         case "team_mention": isDirect = false
         default: continue
         }
-        guard n.subject.type == "PullRequest" || n.subject.type == "Issue",
+        guard n.subject.type == "PullRequest" || n.subject.type == "Issue", let title = n.subject.title,
               let apiURL = n.subject.url, let number = apiURL.split(separator: "/").last.flatMap({ Int($0) }) else { continue }
         let isPR = n.subject.type == "PullRequest"
         let repo = n.repository.full_name
         let webURL = "\(n.repository.html_url)/\(isPR ? "pull" : "issues")/\(number)"
-        var mention = Mention(repo: repo, number: number, title: n.subject.title, url: webURL, isDirect: isDirect, updatedAt: n.updated_at)
-        // Every fetched item is open; any other subject is looked up and dropped unless it is open.
-        if let item = byRef["\(repo) #\(number)"] {
+        var mention = Mention(repo: repo, number: number, title: title, url: webURL, isDirect: isDirect, updatedAt: n.updated_at)
+        if let item = byRef[mention.ref] {
             mention.isDraft = item.isDraft
             mention.author = item.author
         } else {
-            let path = "repos/\(repo)/\(isPR ? "pulls" : "issues")/\(number)"
-            do {
-                let detail = try ghJSON(SubjectDetail.self, ["api", path])
-                if let state = detail.state, state != "open" { continue }
-                mention.isDraft = detail.draft ?? false
-                mention.author = detail.user?.login ?? "ghost"
-            } catch {
-                warn("could not read details of \(mention.ref): \(error)")
-            }
+            unknown.append(mentions.count)
         }
         mentions.append(mention)
     }
-    return mentions
+
+    // Every fetched item is open; any other subject is looked up and dropped unless it is open.
+    // One that could not be read is kept.
+    let details = lookUpSubjects(unknown.map { (mentions[$0].repo, mentions[$0].number) })
+    var closed: Set<Int> = []
+    for index in unknown {
+        guard let detail = details[mentions[index].ref] else { continue }
+        if !detail.isOpen { closed.insert(index); continue }
+        mentions[index].isDraft = detail.isDraft ?? false
+        mentions[index].author = detail.author?.login ?? "ghost"
+    }
+    return mentions.indices.filter { !closed.contains($0) }.map { mentions[$0] }
+}
+
+/// Issues and pull requests looked up per GraphQL request.
+private let subjectBatchSize = 50
+
+private struct SubjectDetail: Decodable {
+    var prState: String?    // OPEN, CLOSED or MERGED
+    var issueState: String? // OPEN or CLOSED
+    var isDraft: Bool?
+    var author: Login?
+    var isOpen: Bool { (prState ?? issueState) == "OPEN" }
+}
+
+private struct SubjectRepo: Decodable { var issueOrPullRequest: SubjectDetail? }
+
+/// State, draft flag and author of each issue or pull request, keyed by "owner/name #number".
+/// One that could not be read is missing, with a warning.
+private func lookUpSubjects(_ subjects: [(repo: String, number: Int)]) -> [String: SubjectDetail] {
+    var details: [String: SubjectDetail] = [:]
+    let lock = NSLock()
+    // A few requests at a time; GitHub's secondary rate limits frown on more.
+    let queue = OperationQueue()
+    queue.maxConcurrentOperationCount = 4
+    for start in stride(from: 0, to: subjects.count, by: subjectBatchSize) {
+        let batch = Array(subjects[start..<min(start + subjectBatchSize, subjects.count)])
+        queue.addOperation {
+            // Tried twice: a failed batch keeps all its mentions, most of them likely closed.
+            let document = subjectsDocument(batch)
+            let data: [String: SubjectRepo?]
+            do {
+                data = try (try? runGraphQL(document, as: [String: SubjectRepo?].self)) ?? runGraphQL(document, as: [String: SubjectRepo?].self)
+            } catch {
+                warn("could not read details of \(batch.map { "\($0.repo) #\($0.number)" }.joined(separator: ", ")): \(error)")
+                return
+            }
+            for (index, subject) in batch.enumerated() {
+                let ref = "\(subject.repo) #\(subject.number)"
+                if let detail = data["s\(index)"]??.issueOrPullRequest {
+                    lock.withLock { details[ref] = detail }
+                } else {
+                    warn("could not read details of \(ref)")
+                }
+            }
+        }
+    }
+    queue.waitUntilAllOperationsAreFinished()
+    return details
+}
+
+/// One alias per subject: s0, s1, ... The two `state` fields are aliased apart because their enum
+/// types differ, which GraphQL does not allow under one name.
+private func subjectsDocument(_ subjects: [(repo: String, number: Int)]) -> String {
+    var lines = ["query {", "  \(rateLimitField)"]
+    for (index, subject) in subjects.enumerated() {
+        let parts = subject.repo.split(separator: "/", maxSplits: 1).map(String.init)
+        let owner = parts.first ?? "", name = parts.count > 1 ? parts[1] : ""
+        lines.append("  s\(index): repository(owner: \(gqlString(owner)), name: \(gqlString(name))) { issueOrPullRequest(number: \(subject.number)) { "
+                     + "... on PullRequest { prState: state isDraft author { login } } ... on Issue { issueState: state author { login } } } }")
+    }
+    lines.append("}")
+    return lines.joined(separator: "\n")
 }
