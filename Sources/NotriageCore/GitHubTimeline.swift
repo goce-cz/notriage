@@ -397,7 +397,9 @@ func timelineEvents(_ item: TLItem, ref: TimelineRef, viewer: String) -> [Timeli
     }
     flushPush()
     if item.timelineItems?.truncated == true {
-        raiseCutoff(nodes.compactMap { $0.createdAt ?? $0.commit?.committedDate }.min())
+        // Commits do not count: a rebase gives every commit a new date, which is no measure of how far back
+        // the window reaches and would drop every review made before the rebase.
+        raiseCutoff(nodes.compactMap(\.createdAt).min())
     }
 
     // A merge also closes the pull request; keep only the merge.
