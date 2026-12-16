@@ -262,6 +262,10 @@ enum SettingsUI {
     static let ownActivityChoices: [(value: Settings.OwnActivity, label: String)] = [
         (.collapsed, "As one line"), (.full, "In full"), (.hidden, "Hidden"),
     ]
+    /// "Event order", in menu order.
+    static let eventOrderChoices: [(value: Settings.EventOrder, label: String)] = [
+        (.newestFirst, "Newest first"), (.oldestFirst, "Oldest first"),
+    ]
     /// The snooze list may not become empty.
     static func canRemovePreset(count: Int) -> Bool { count > 1 }
     static let maxDayOffset = 30

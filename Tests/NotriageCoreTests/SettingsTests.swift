@@ -286,6 +286,23 @@ func decodeSettings(_ json: String) throws -> Settings { try SettingsStore.decod
     #expect(throws: (any Error).self) { try decodeSettings(#"{"timeline": {"ownActivity": "loud"}}"#) }
 }
 
+@Test func decodeEventOrder() throws {
+    // Newest first by default, also for files from before the setting existed.
+    #expect(Settings().timeline.eventOrder == .newestFirst)
+    #expect(try decodeSettings(#"{"rules": {"hideOthersDrafts": false}}"#).timeline.eventOrder == .newestFirst)
+    #expect(try decodeSettings(#"{"timeline": {"ownActivity": "full"}}"#).timeline.eventOrder == .newestFirst)
+    #expect(try decodeSettings(#"{"timeline": {"eventOrder": null}}"#).timeline.eventOrder == .newestFirst)
+    #expect(Settings.EventOrder.allCases.map(\.rawValue) == ["newestFirst", "oldestFirst"])
+    for order in Settings.EventOrder.allCases {
+        #expect(try decodeSettings(#"{"timeline": {"eventOrder": "\#(order.rawValue)"}}"#).timeline.eventOrder == order)
+    }
+    #expect(throws: (any Error).self) { try decodeSettings(#"{"timeline": {"eventOrder": "sideways"}}"#) }
+    // Stored as a readable string.
+    var s = Settings()
+    s.timeline.eventOrder = .oldestFirst
+    #expect(String(decoding: try SettingsStore.encode(s), as: UTF8.self).contains(#""eventOrder" : "oldestFirst""#))
+}
+
 @Test func decodeNullTakesDefault() throws {
     #expect(try decodeSettings(#"{"rules": null, "wake": {"onDirectMention": null}}"#) == Settings())
 }
@@ -302,7 +319,7 @@ func decodeInvalidThrows(_ json: String) {
     s.snooze.presets = [.init(dayOffset: 1, hour: 10, minute: 15)]; s.snooze.workingDaysOnly = false
     s.sync.intervalSeconds = 600; s.notifications.bannersEnabled = true
     s.ai.provider = .codexCLI; s.ai.model = "o3"; s.ai.entrySummaries = false; s.ai.setupPromptDismissed = true
-    s.timeline.ownActivity = .hidden
+    s.timeline.ownActivity = .hidden; s.timeline.eventOrder = .oldestFirst
     s.shortcuts.togglePanel = KeyShortcut(key: 96, modifiers: [.command, .shift])
     #expect(try SettingsStore.decode(SettingsStore.encode(s)) == s)
     let text = String(decoding: try SettingsStore.encode(s), as: UTF8.self)

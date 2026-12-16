@@ -75,8 +75,11 @@ struct OwnLine {
     }
 }
 
-/// The timeline part of an entry as drawn, top to bottom: `above` (what happened up to the last done: an
-/// "N earlier events" row, or those events dimmed once expanded), the "New since" divider, then `rows`.
+/// The timeline part of an entry. `above` is what happened up to the last done (an "N earlier events" row, or those
+/// events dimmed once expanded), `since` the "New since" divider, `rows` what came after it. Built oldest first; `arranged`
+/// turns it newest first, the one place the order changes. `sections` is the order drawn, top to bottom (under `aiSummary`):
+/// - oldest first: `above`, the divider, `rows` (each oldest to newest, an "N earlier events" row first);
+/// - newest first: `rows`, the divider, `above` (each newest to oldest, an "N earlier events" row last).
 struct EntryTimeline {
     /// The model's one sentence about a long thread, drawn first ("AI summary"); stays on top when expanded.
     var aiSummary: String?
@@ -87,7 +90,34 @@ struct EntryTimeline {
     var collapsible: Bool
     /// The viewer's login: their events are worded "You" (own activity "In full").
     var viewer: String = ""
+    /// The order `above` and `rows` are in (and drawn in).
+    var order: Settings.EventOrder = .oldestFirst
     var isEmpty: Bool { aiSummary == nil && above.isEmpty && rows.isEmpty }
+
+    enum Section {
+        /// `dimmed`: events from before the last done, shown on request.
+        case rows([TimelineRow], dimmed: Bool)
+        case divider(String)
+    }
+
+    /// The non-empty parts below the AI summary, top to bottom.
+    var sections: [Section] {
+        let old: Section? = above.isEmpty ? nil : .rows(above, dimmed: true)
+        let new: Section? = rows.isEmpty ? nil : .rows(rows, dimmed: false)
+        let divider = since.map(Section.divider)
+        return (order == .oldestFirst ? [old, divider, new] : [new, divider, old]).compactMap { $0 }
+    }
+
+    /// The same timeline in `order`, from one built oldest first: the groups, counts and labels stay, only the direction
+    /// of `above` and of `rows` flips (merged own lines keep their events oldest first inside).
+    func arranged(_ order: Settings.EventOrder) -> EntryTimeline {
+        guard order != self.order else { return self }
+        var t = self
+        t.above.reverse()
+        t.rows.reverse()
+        t.order = order
+        return t
+    }
 }
 
 /// The panel's state: data, what is hidden, selection, snooze step, toast and undo.
@@ -326,7 +356,8 @@ final class PanelModel {
         return !old.isEmpty || Self.collapseStart(new, keep: keepCount(key), viewer: data?.snapshot.viewer ?? "") != nil
     }
 
-    /// The display rule (rows as built by `parts`):
+    /// The display rule (rows as built by `parts`, described oldest first; newest first is the same turned over,
+    /// see `EntryTimeline.arranged`):
     /// - never marked done: the whole history, no divider; more than `collapseAbove` rows show the latest
     ///   `keepLatest` (reaching back to someone else's row, see `collapseStart`) under an "N earlier events" row;
     /// - marked done before: rows after `doneAt` under a "New since <doneAt>" divider (collapsing by the same rule),
@@ -335,6 +366,11 @@ final class PanelModel {
     /// - expanded (one flag per entry, Space or a click): every row; those up to `doneAt` dimmed above the divider.
     /// "N earlier events" counts the events behind the row (a merged own line counts each of its events).
     func timeline(for entry: Entry) -> EntryTimeline {
+        chronologicalTimeline(for: entry).arranged(settings.timeline.eventOrder)
+    }
+
+    /// `timeline(for:)` oldest first, whatever the setting.
+    private func chronologicalTimeline(for entry: Entry) -> EntryTimeline {
         let (old, new, doneAt) = parts(entry.key)
         let viewer = data?.snapshot.viewer ?? ""
         let fmt = timeFormat

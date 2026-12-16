@@ -24,6 +24,7 @@ enum SelfCheck {
         gestureModel()
         timelines()
         ownActivity()
+        eventOrder()
         syncing()
         settingsChecks()
         hotKeyChecks()
@@ -412,6 +413,9 @@ enum SelfCheck {
         check(reopened.rows.map(\.id) == timelineBefore.rows.map(\.id) && reopened.since == timelineBefore.since, "timeline the same after close and reopen")
     }
 
+    /// Settings with the timeline oldest first, as it was built before the "Event order" setting.
+    static var oldestFirst: Settings { var s = Settings(); s.timeline.eventOrder = .oldestFirst; return s }
+
     /// The timeline's display rule: split at the last done, earlier events behind one row, one flag expands everything.
     private static func timelines() {
         let cal = Calendar.current
@@ -434,7 +438,9 @@ enum SelfCheck {
         try? store.put(ItemState(key: "t/r#4", doneAt: t(85), lastSeenAt: DemoData.now))
         // The display rule on its own: done entries come back by updatedAt here (as with no timelines), so #3, done with
         // nothing after it, is shown. Which done entries come back is checked in ownActivity().
-        let m = PanelModel(source: DemoDataSource(), store: store, hide: { tabs, snap, states, now, settings, _ in demoHide(tabs, snap, states, now, settings, [:]) }, clock: { DemoData.now })
+        // Checked oldest first (the order these rows are built in); eventOrder() checks newest first against it.
+        let m = PanelModel(source: DemoDataSource(), store: store, hide: { tabs, snap, states, now, settings, _ in demoHide(tabs, snap, states, now, settings, [:]) },
+                           settings: oldestFirst, clock: { DemoData.now })
         m.apply(PanelData(snapshot: snap, timelines: tl))
         m.panelDidOpen()
         func entry(_ n: Int) -> Entry? { TriageTab.allCases.flatMap { m.entries($0) }.first { $0.key == "t/r#\(n)" } }
@@ -536,7 +542,7 @@ enum SelfCheck {
         ]
         let store = InMemoryStore()
         for n in [4, 5, 6] { try? store.put(ItemState(key: "o/r#\(n)", doneAt: t(50))) }
-        let m = PanelModel(source: DemoDataSource(), store: store, hide: demoHide, clock: { DemoData.now })
+        let m = PanelModel(source: DemoDataSource(), store: store, hide: demoHide, settings: oldestFirst, clock: { DemoData.now })
         m.apply(PanelData(snapshot: snap, timelines: tl))
         m.panelDidOpen()
         func entry(_ n: Int) -> Entry? { TriageTab.allCases.flatMap { m.entries($0) }.first { $0.key == "o/r#\(n)" } }
@@ -596,7 +602,8 @@ enum SelfCheck {
 
         // New since never holds only own events: shown by updatedAt (no timelines in the hide rule), #4 has no divider and
         // its own events after the done sit behind the earlier row.
-        let m2 = PanelModel(source: DemoDataSource(), store: store, hide: { tabs, snap, states, now, settings, _ in demoHide(tabs, snap, states, now, settings, [:]) }, clock: { DemoData.now })
+        let m2 = PanelModel(source: DemoDataSource(), store: store, hide: { tabs, snap, states, now, settings, _ in demoHide(tabs, snap, states, now, settings, [:]) },
+                            settings: oldestFirst, clock: { DemoData.now })
         m2.apply(PanelData(snapshot: snap, timelines: tl))
         m2.panelDidOpen()
         if let e4 = TriageTab.allCases.flatMap({ m2.entries($0) }).first(where: { $0.key == "o/r#4" }) {

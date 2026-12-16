@@ -397,6 +397,14 @@ private struct GeneralSection: View {
                 Text("Show my own activity")
                 Text("Your comments, pushes and reviews in an entry's history.")
             }
+            Picker(selection: c.binding(\.timeline.eventOrder)) {
+                ForEach(SettingsUI.eventOrderChoices, id: \.value) { o in
+                    Text(o.label).tag(o.value)
+                }
+            } label: {
+                Text("Event order")
+                Text("Which way an entry's history runs, top to bottom.")
+            }
         }
         Section {
             HStack(alignment: .firstTextBaseline, spacing: 12) {

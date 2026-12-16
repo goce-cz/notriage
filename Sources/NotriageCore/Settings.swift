@@ -188,14 +188,24 @@ public struct Settings: Codable, Equatable, Sendable {
         case hidden
     }
 
+    /// Which way an entry's events run, top to bottom. Stored as "newestFirst" / "oldestFirst".
+    public enum EventOrder: String, Codable, CaseIterable, Sendable {
+        /// The latest event on top; the "New since" divider below the new events, "N earlier events" last.
+        case newestFirst
+        /// The latest event at the bottom, as in a GitHub thread; "N earlier events" first.
+        case oldestFirst
+    }
+
     public struct Timeline: Codable, Equatable, Sendable {
         public var ownActivity: OwnActivity = .collapsed
+        public var eventOrder: EventOrder = .newestFirst
 
         public init() {}
 
         public init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             ownActivity = try c.value(.ownActivity, Timeline().ownActivity)
+            eventOrder = try c.value(.eventOrder, Timeline().eventOrder)
         }
     }
 

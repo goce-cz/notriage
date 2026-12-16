@@ -3,7 +3,8 @@ import SwiftUI
 import NotriageCore
 
 /// An entry's timeline: what happened up to the last done (an "earlier events" row, or those events dimmed),
-/// the "New since" divider, then the rows after it; a rail, icons or avatars, and times on the right.
+/// the "New since" divider and the rows after it, in the order of `EntryTimeline.sections` (oldest or newest first);
+/// a rail, icons or avatars, and times on the right.
 struct TimelineView: View {
     let timeline: EntryTimeline
     let format: TimeFormat
@@ -22,19 +23,22 @@ struct TimelineView: View {
 
     var body: some View {
         let width = timeWidth
+        let sections = timeline.sections
         VStack(alignment: .leading, spacing: 0) {
             if let summary = timeline.aiSummary {
                 // The rail runs on into the rows below, but not across a "New since" divider.
-                let railEnds = timeline.above.isEmpty && (timeline.since != nil || timeline.rows.isEmpty)
+                let railEnds: Bool = { if case .rows? = sections.first { return false } else { return true } }()
                 AISummaryRow(text: summary, isLast: railEnds)
-                    .padding(.bottom, railEnds && !timeline.rows.isEmpty ? 12 : 0)
+                    .padding(.bottom, railEnds && !sections.isEmpty ? 12 : 0)
             }
-            if !timeline.above.isEmpty {
-                rows(timeline.above, width: width, dimmed: true)
-                    .padding(.bottom, timeline.since != nil || !timeline.rows.isEmpty ? 12 : 0)
+            ForEach(Array(sections.enumerated()), id: \.offset) { i, section in
+                switch section {
+                case .rows(let list, let dimmed):
+                    rows(list, width: width, dimmed: dimmed).padding(.bottom, i < sections.count - 1 ? 12 : 0)
+                case .divider(let label):
+                    SinceDivider(label: label).padding(.bottom, i < sections.count - 1 ? 8 : 0)
+                }
             }
-            if let since = timeline.since { SinceDivider(label: since).padding(.bottom, 8) }
-            rows(timeline.rows, width: width, dimmed: false)
         }
     }
 

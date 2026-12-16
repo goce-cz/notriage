@@ -3,7 +3,7 @@ import SwiftUI
 import NotriageCore
 
 /// `--render <file.png> [--live] [--tab <name>] [--dark|--light] [--snoozing N] [--done-pending] [--drag DX] [--select N] [--expand] [--toast <text>] [--delete N] [--done-tab] [--all-done] [--syncing] [--sync-failed]`
-/// Own activity in timelines: `[--own collapsed|full|hidden]`.
+/// Own activity in timelines: `[--own collapsed|full|hidden]`. Event order: `[--order newest|oldest]` (default newest).
 /// AI (demo insights are on by default): `[--ai-off] [--ai-setup-dismissed] [--ai-error] [--ai-error-generic] [--ai-busy] [--ai-generating]
 /// [--no-start-here] [--no-entry-summaries] [--no-set-aside] [--summary N] [--set-aside] [--set-aside-open N]`
 /// The strip above the tabs: `--ai-off` the setup line (`--ai-setup-dismissed`: gone), `--ai-generating` the first generation
@@ -46,6 +46,14 @@ enum Renderer {
                     return 2
                 }
                 settings.timeline.ownActivity = mode
+            }
+            // --order newest|oldest: which way the timelines run (default: newest first).
+            if let name = value("--order") {
+                guard let order = ["newest": Settings.EventOrder.newestFirst, "oldest": .oldestFirst][name] else {
+                    FileHandle.standardError.write(Data("unknown --order \(name); use newest or oldest\n".utf8))
+                    return 2
+                }
+                settings.timeline.eventOrder = order
             }
             for (flag, path) in [("--no-start-here", \Settings.AI.startHereSummary), ("--no-entry-summaries", \Settings.AI.entrySummaries),
                                  ("--no-set-aside", \Settings.AI.setAsideUnimportant)] where args.contains(flag) {

@@ -193,6 +193,17 @@ extension SelfCheck {
         t.select("acme/api#902"); t.handle(.space)
         check(t.timeline(for: t.entries(.direct)[1]).aiSummary != nil && t.timeline(for: t.entries(.direct)[1]).rows.count == 13, "expanded: the summary stays on top")
         check(t.timeline(for: t.entries(.direct)[0]).aiSummary == nil, "short threads have none")
+        // Newest first (the default): the summary on top, then the latest event, the earlier row last; oldest first the
+        // earlier row comes first and the summary stays on top.
+        t.handle(.space)
+        let newest = t.timeline(for: t.entries(.direct)[1])
+        let earlierLast: Bool = { if case .earlier? = newest.rows.last { return true } else { return false } }()
+        check(newest.order == .newestFirst && newest.aiSummary != nil && earlierLast, "newest first: summary, latest event, earlier row last")
+        var s = t.settings; s.timeline.eventOrder = .oldestFirst; t.updateSettings(s)
+        let oldest = t.timeline(for: t.entries(.direct)[1])
+        let earlierFirst: Bool = { if case .earlier? = oldest.rows.first { return true } else { return false } }()
+        check(oldest.aiSummary == newest.aiSummary && earlierFirst && oldest.rows.map(\.id) == newest.rows.reversed().map(\.id),
+              "oldest first: the summary stays on top, the earlier row first")
     }
 
     private static func aiToggles() {

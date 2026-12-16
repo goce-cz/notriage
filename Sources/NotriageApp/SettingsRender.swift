@@ -45,6 +45,7 @@ enum SettingsRenderer {
             settings.ai.provider = .claudeCLI
             settings.ai.model = "sonnet"
             settings.timeline.ownActivity = .hidden
+            settings.timeline.eventOrder = .oldestFirst
         }
         // --settings <path>: read that file (never written: rendering changes nothing), to show the path line or its notice.
         // --codex: the Codex provider, with a fixed model list (as `codex debug models` gives it) and one picked.
