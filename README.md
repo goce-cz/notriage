@@ -8,12 +8,25 @@ pull requests and issues where it is your turn, and lets you snooze or dismiss t
 Requirements: macOS 14 or later and the [`gh` CLI](https://cli.github.com), signed in (`gh auth login`).
 The app only reads from GitHub; snooze and done are stored locally.
 
+Install the latest release (Apple silicon) from Terminal:
+
+```sh
+curl -L -o Notriage.zip https://github.com/goce-cz/notriage/releases/latest/download/Notriage.zip
+ditto -x -k Notriage.zip /Applications
+open /Applications/Notriage.app
+```
+
+The app is not notarized. Installed this way it opens normally; a zip downloaded in a browser is blocked by macOS
+until you run `xattr -dr com.apple.quarantine Notriage.app` on the unzipped app.
+
+Or clone the repository, which carries the same prebuilt app in `dist/`:
+
 ```sh
 git clone https://github.com/goce-cz/notriage.git
 open notriage/dist/Notriage.app
 ```
 
-A prebuilt app for Apple silicon Macs is in `dist/`. It lives in the menu bar: click its item or press
+It lives in the menu bar: click its item or press
 Control+Option+N (the default global shortcut; change or turn it off in Settings, General) to open the panel.
 Right-click the item for Refresh, Settings… and Quit (Cmd+, in the panel also opens Settings). Settings are
 saved as JSON in `~/Library/Application Support/Notriage/settings.json`;
