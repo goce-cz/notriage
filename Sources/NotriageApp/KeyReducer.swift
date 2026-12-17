@@ -10,17 +10,30 @@ enum KeyAction: Equatable {
     case startHere(Int)
     /// R: a set-aside entry goes back to its tab (the model is overruled for it).
     case returnToTab
+    /// X: the focused entry's mark on or off (multi-select; see `UIState.marked`).
+    case toggleMark
+    /// Shift+Up / Shift+Down (Shift+K / Shift+J): move and extend the marks over the entries passed.
+    case extendUp, extendDown
+    /// Cmd+A: every entry of the active tab marked.
+    case markAll
 
     /// Raw key to action, as in the mock: arrows and j/k/h/l, Tab / Shift+Tab, Enter, Esc, Backspace / Delete, Space, Cmd+Z,
-    /// plus Shift+Backspace / Shift+Delete (tab done) and Cmd+Shift+Backspace / Cmd+Shift+Delete (everything done).
+    /// plus Shift+Backspace / Shift+Delete (tab done) and Cmd+Shift+Backspace / Cmd+Shift+Delete (everything done),
+    /// and for marking several entries X, Shift+Up / Shift+Down (Shift+K / Shift+J) and Cmd+A.
     /// Other modifier combinations are not ours. Pure, so the self check can exercise it.
     static func from(keyCode: UInt16, characters: String?, command: Bool, control: Bool, option: Bool, shift: Bool) -> KeyAction? {
         if (keyCode == 51 || keyCode == 117) && shift && !option && !control { return command ? .doneAll : .doneTab }
-        if command && !option && !control { return characters?.lowercased() == "z" ? .undo : nil }
+        if command && !option && !control {
+            switch characters?.lowercased() {
+            case "z": return .undo
+            case "a": return shift ? nil : .markAll
+            default: return nil
+            }
+        }
         if command || control || option { return nil }
         switch keyCode {
-        case 126: return .up
-        case 125: return .down
+        case 126: return shift ? .extendUp : .up
+        case 125: return shift ? .extendDown : .down
         case 124: return .right
         case 123: return .left
         case 48: return shift ? .prevTab : .nextTab
@@ -35,8 +48,9 @@ enum KeyAction: Equatable {
         case "2": return .startHere(1)
         case "3": return .startHere(2)
         case "r": return .returnToTab
-        case "j": return .down
-        case "k": return .up
+        case "x": return .toggleMark
+        case "j": return shift ? .extendDown : .down
+        case "k": return shift ? .extendUp : .up
         case "l": return .right
         case "h": return .left
         default: return nil
@@ -62,6 +76,9 @@ enum Effect: Equatable {
     case copy([String])
     /// A set-aside entry back to its tab.
     case returnToTab(String)
+    /// The marked entries (display order) snoozed to one option, or done: one undo step, one toast.
+    case snoozeMarked([String], Int)
+    case doneMarked([String])
     case undo
     case close
 }
@@ -114,6 +131,17 @@ struct UIState: Equatable {
     var expanded: Set<String> = []
     /// The set-aside row is expanded into its one-line rows.
     var setAsideOpen = false
+    /// Entries of the active tab marked for a multi-entry action (X, Shift+arrows, Cmd+A, long press, Cmd+click).
+    /// Not `selected`, which is the one entry the keyboard is on. While any are marked, the slide and the keys that act
+    /// on entries act on all of them, whichever entry has the focus (see `actsOnMarked`). Set-aside entries are never marked.
+    var marked: Set<String> = []
+    /// Where Shift+arrow marking started, and the marks there were before it: the range from the anchor to the focus
+    /// is added to them, so going back over entries unmarks them again, as in a list. nil after any other key.
+    var markAnchor: String?
+    var markBase: Set<String> = []
+    /// The marks are what the slide and the entry keys act on: some are marked and the focus is not on the set-aside
+    /// row (which acts on every set-aside entry, as before).
+    var actsOnMarked: Bool { !marked.isEmpty && focus != .setAsideHeader }
 
     init(tab: TriageTab = .direct, selected: String? = nil, slide: Int = 0, expanded: Set<String> = []) {
         self.tab = tab
@@ -169,6 +197,7 @@ enum KeyReducer {
         switch key {
         case .up, .down:
             s.slide = 0   // moving to another entry cancels a snooze or a pending done
+            s.markAnchor = nil
             let list = ctx.navList(s.tab, setAsideOpen: s.setAsideOpen)
             guard let f = s.focus, let i = list.firstIndex(of: f) else {
                 // Nothing selected: the first entry (or the set-aside row), else the last "Start here" line.
@@ -183,16 +212,29 @@ enum KeyReducer {
             s.tab = all[(i + d + all.count) % all.count]
             s.slide = 0
             s.selected = ctx.keys(s.tab).first
+            clearMarks(&s)   // marks belong to the tab they were made on
         case .right:
             // copy <- address <- done <- rest -> option 1 -> option 2 ...: Right goes one step back towards rest, then on.
-            if s.slideTarget != nil { s.slide = s.slide < 0 ? s.slide + 1 : min(ctx.optionCount, s.slide + 1) }
+            if s.slideTarget != nil || s.actsOnMarked { s.slide = s.slide < 0 ? s.slide + 1 : min(ctx.optionCount, s.slide + 1) }
         case .left:
             // From a snooze, one option back (the first option goes back to rest); from rest, done pending; from done,
             // address pending, then copy (those that exist).
-            if s.slide > 0 { s.slide -= 1 } else if s.slideTarget != nil { s.slide = max(-ctx.leftSteps, s.slide - 1) }
+            if s.slide > 0 { s.slide -= 1 } else if s.slideTarget != nil || s.actsOnMarked { s.slide = max(-ctx.leftSteps, s.slide - 1) }
         case .escape:
-            if s.slide != 0 { s.slide = 0 } else { return (s, .close) }
+            // A slide first, then the marks, then the panel.
+            if s.slide != 0 { s.slide = 0 } else if !s.marked.isEmpty { clearMarks(&s) } else { return (s, .close) }
         case .enter:
+            // Mid-slide with marks: the slide's action for every marked entry (at rest Enter opens the focused one).
+            if s.actsOnMarked && s.slide != 0 {
+                let batch = markedKeys(s, ctx)
+                if s.slide > 0 { return (removingMarked(s, ctx), .snoozeMarked(batch, s.slide - 1)) }
+                switch s.leftStep(ctx) {
+                case .address?: s.slide = 0; clearMarks(&s); return (s, .address(batch))
+                case .copy?: s.slide = 0; clearMarks(&s); return (s, .copy(batch))
+                case .done?: return (removingMarked(s, ctx), .doneMarked(batch))
+                case nil: s.slide = 0; return (s, nil)
+                }
+            }
             switch s.focus {
             case .summary(let n)?: return (jump(s, to: n, ctx), nil)
             case .setAsideHeader?:
@@ -231,6 +273,7 @@ enum KeyReducer {
             }
             return (s, .open(sel))
         case .delete:
+            if s.actsOnMarked { return (removingMarked(s, ctx), .doneMarked(markedKeys(s, ctx))) }
             if case .setAside(let k)? = s.focus { return (removingSetAside(s, k, ctx), .done(k)) }
             if s.focus == .setAsideHeader { return (removingAllSetAside(s), .doneSetAside(ctx.setAside)) }
             guard let sel = s.selected, let index else { return (s, nil) }
@@ -253,6 +296,7 @@ enum KeyReducer {
             case .setAside?, .setAsideHeader?: if all { s.focus = nil }
             case .summary?: break   // the lines follow their entries; normalizing moves the focus off a line that went
             }
+            clearMarks(&s)   // every marked entry went with the tab
             return (s, .doneBatch(batch, allTabs: all))
         case .startHere(let n):
             guard s.slide == 0, ctx.startHere.indices.contains(n) else { return (s, nil) }
@@ -263,8 +307,56 @@ enum KeyReducer {
         case .undo:
             s.slide = 0
             return (s, .undo)
+        case .toggleMark:
+            // Only a tab entry is marked; on a "Start here" line or the set-aside row (or its cards) X does nothing.
+            guard let sel = s.selected, keys.contains(sel) else { return (s, nil) }
+            s.slide = 0
+            if s.marked.contains(sel) { s.marked.remove(sel) } else { s.marked.insert(sel) }
+            s.markAnchor = nil
+        case .extendUp, .extendDown:
+            // Off a tab entry, a plain move (onto the first entry, out of the set-aside list, ...).
+            guard let sel = s.selected, let i = keys.firstIndex(of: sel) else {
+                return reduce(s, key == .extendDown ? .down : .up, ctx)
+            }
+            s.slide = 0
+            if s.markAnchor.map({ !keys.contains($0) }) ?? true {
+                s.markAnchor = sel
+                s.markBase = s.marked
+            }
+            let j = max(0, min(keys.count - 1, i + (key == .extendDown ? 1 : -1)))
+            let a = s.markAnchor.flatMap { keys.firstIndex(of: $0) } ?? i
+            s.selected = keys[j]
+            s.marked = s.markBase.union(keys[min(a, j)...max(a, j)])
+        case .markAll:
+            guard !keys.isEmpty else { return (s, nil) }
+            s.slide = 0
+            s.marked = Set(keys)
+            s.markAnchor = nil
         }
         return (s, nil)
+    }
+
+    /// The marked entries in display order.
+    static func markedKeys(_ s: UIState, _ ctx: NavContext) -> [String] { ctx.keys(s.tab).filter(s.marked.contains) }
+
+    private static func clearMarks(_ s: inout UIState) {
+        s.marked = []
+        s.markAnchor = nil
+        s.markBase = []
+    }
+
+    /// The marked entries went (snoozed or done): the marks are cleared and a focused entry among them hands the focus
+    /// to the next entry that stays, else the one before it, else none. A focus elsewhere stays.
+    private static func removingMarked(_ state: UIState, _ ctx: NavContext) -> UIState {
+        var s = state
+        s.slide = 0
+        let keys = ctx.keys(s.tab)
+        if let sel = s.selected, s.marked.contains(sel), let i = keys.firstIndex(of: sel) {
+            let stays = { (k: String) in !s.marked.contains(k) }
+            s.selected = keys[(i + 1)...].first(where: stays) ?? keys[..<i].last(where: stays)
+        }
+        clearMarks(&s)
+        return s
     }
 
     /// To the entry of "Start here" line `n`, on its tab.
@@ -272,6 +364,7 @@ enum KeyReducer {
         var s = state
         let key = ctx.startHere[n]
         guard let tab = ctx.tab(of: key, preferring: s.tab) else { return s }
+        if tab != s.tab { clearMarks(&s) }
         s.tab = tab
         s.slide = 0
         s.selected = key
@@ -321,6 +414,12 @@ enum KeyReducer {
         var s = state
         if ctx.setAside.isEmpty { s.setAsideOpen = false }
         let keys = ctx.keys(s.tab)
+        // Marks on entries that left the tab (snoozed, done, synced away, done by an agent) are dropped.
+        if !s.marked.isEmpty || s.markAnchor != nil {
+            s.marked.formIntersection(keys)
+            if s.marked.isEmpty || s.markAnchor.map({ !keys.contains($0) }) == true { s.markAnchor = nil; s.markBase = [] }
+            s.markBase.formIntersection(keys)
+        }
         switch s.focus {
         case .entry(let k)?:
             if keys.contains(k) { return s }

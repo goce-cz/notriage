@@ -8,6 +8,8 @@ struct EntrySlot: View {
     let timeline: EntryTimeline
     let format: TimeFormat
     let isSelected: Bool
+    /// Marked for a multi-entry action (see `UIState.marked`); a card can be focused and marked.
+    var isMarked = false
     /// Slide position of this entry (0 unless selected).
     let slide: Int
     /// The card's offset as drawn (follows the pointer while dragging).
@@ -24,13 +26,15 @@ struct EntrySlot: View {
     /// A click on a label in the gap: an option (n > 0) or a left step (n < 0: Done, Address, Copy).
     var onPickSlide: (Int) -> Void = { _ in }
     var onTap: (_ clickCount: Int) -> Void = { _ in }
+    /// A long press on the card (toggles its mark); nil: no long press.
+    var onLongPress: (() -> Void)?
     var drag = SlideDragHandlers()
 
     var body: some View {
         SlideSlot(slide: slide, offset: offset, isDragging: isDragging, optionLabels: optionLabels, leftSteps: leftSteps,
-                  onPickSlide: onPickSlide, onTap: onTap, drag: drag) {
-            EntryRow(entry: entry, timeline: timeline, format: format, isSelected: isSelected, aiNote: aiNote, agentMark: agentMark,
-                     onToggleEarlier: onToggleEarlier)
+                  onPickSlide: onPickSlide, onTap: onTap, onLongPress: onLongPress, drag: drag) {
+            EntryRow(entry: entry, timeline: timeline, format: format, isSelected: isSelected, isMarked: isMarked, aiNote: aiNote,
+                     agentMark: agentMark, onToggleEarlier: onToggleEarlier)
         }
     }
 }
@@ -54,8 +58,13 @@ struct SlideSlot<Content: View>: View {
     /// A click on a label in the gap: an option (n > 0) or a left step (n < 0).
     var onPickSlide: (Int) -> Void = { _ in }
     var onTap: (_ clickCount: Int) -> Void = { _ in }
+    /// Held still for `longPressDuration`: fires while the button is still down. A press that moves first is a drag or
+    /// a click; one that moves after firing becomes a drag, and the model undoes what the long press did.
+    var onLongPress: (() -> Void)?
     var drag = SlideDragHandlers()
     @ViewBuilder var content: () -> Content
+
+    static var longPressDuration: Double { 0.4 }
 
     private let axis = State(initialValue: SlideAxis.Axis.undecided)
     @GestureState private var gestureActive = false
@@ -87,6 +96,13 @@ struct SlideSlot<Content: View>: View {
         // One plain tap gesture: a double click is read from the click count of the second click, so single
         // clicks are never held back waiting to see whether a second one comes (as `count: 2` would).
         .onTapGesture { onTap(currentClickCount()) }
+        // Alongside the tap and the drag, never instead of them: it fails as soon as the pointer moves as far as a
+        // drag needs to start.
+        .simultaneousGesture(
+            LongPressGesture(minimumDuration: Self.longPressDuration, maximumDistance: SlideAxis.minimumDrag)
+                .onEnded { _ in onLongPress?() },
+            including: onLongPress == nil ? .subviews : .all
+        )
         // On macOS a mouse drag never scrolls a ScrollView (scrolling is wheel and trackpad events), so this does
         // not compete with the list; vertical drags are ignored all the same, and children with their own gestures
         // (links, "Show more", the earlier-events row, labels, sideways code blocks) keep theirs.
@@ -272,6 +288,7 @@ struct EntryRow: View {
     let timeline: EntryTimeline
     let format: TimeFormat
     let isSelected: Bool
+    var isMarked = false
     /// Why the model set this entry aside: one small muted line under the reason line, marked AI. nil or empty: no line.
     var aiNote: String?
     /// The provider the entry was handed to: one small muted line under the reason line.
@@ -311,7 +328,33 @@ struct EntryRow: View {
         }
         .padding(.vertical, 9).padding(.horizontal, 10)
         .background(RoundedRectangle(cornerRadius: 9).fill(isSelected ? p.sel : Color.clear))
+        // Marked: a quiet accent tint and edge over whatever the focus draws, and a check badge on the leading edge.
+        .overlay {
+            if isMarked {
+                RoundedRectangle(cornerRadius: 9).fill(p.acc.opacity(isSelected ? 0.10 : 0.07))
+                RoundedRectangle(cornerRadius: 9).strokeBorder(p.acc.opacity(0.55), lineWidth: 1)
+            }
+        }
+        .overlay(alignment: .topLeading) {
+            if isMarked { MarkBadge().offset(x: -5, y: 10) }
+        }
         .padding(.horizontal, 6)
         .contentShape(Rectangle())
+    }
+}
+
+/// The check on a marked card's leading edge: a small accent disc with a check, ringed in the panel background so it
+/// stands clear of the card's edge.
+struct MarkBadge: View {
+    static let size: CGFloat = 14
+    @Environment(\.palette) private var p
+
+    var body: some View {
+        ZStack {
+            Circle().fill(p.acc)
+            Image(systemName: "checkmark").font(.system(size: 7.5, weight: .heavy)).foregroundStyle(p.bg)
+        }
+        .frame(width: Self.size, height: Self.size)
+        .background(Circle().fill(p.bg).padding(-1.5))
     }
 }

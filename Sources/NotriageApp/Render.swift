@@ -17,6 +17,7 @@ import NotriageCore
 /// thread, so its "Sent to agent" mark shows. `--no-agents`: Address off in settings (the slide axis as before it).
 /// `--copy-pending`: the selected card (or the set-aside row) at "Copy for agent", the last step left. `--no-providers`:
 /// no agent CLI installed (Copy right after Done). The demo's newest Claude thread was created in the Claude app.
+/// Multi-select: `[--mark 1,3,4]` marks those entries of the tab (1-based); the slide flags then act on all of them.
 /// Renders the panel with demo data (or live data with --live) offscreen to a PNG (2x), so the look can be checked without a screen.
 @MainActor
 enum Renderer {
@@ -101,6 +102,12 @@ enum Renderer {
         }
         if let n = value("--select").flatMap(Int.init) {
             for _ in 0..<max(0, n - 1) { model.handle(.down) }
+        }
+        // --mark 1,3,4: those entries of the tab marked (1-based), the focus left where --select put it. --snoozing,
+        // --done-pending, --address-pending, --copy-pending and --drag then act on the marks.
+        if let list = value("--mark") {
+            let keys = model.entries(model.ui.tab).map(\.key)
+            for n in list.split(separator: ",").compactMap({ Int($0) }) where keys.indices.contains(n - 1) { model.ui.marked.insert(keys[n - 1]) }
         }
         // --summary N: the N-th "Start here" line selected. --set-aside: the set-aside row selected.
         // --set-aside-open N: expanded, its N-th card selected (0: the row itself).

@@ -35,6 +35,10 @@ open notriage/dist/Notriage.app --args --demo
 | Backspace | done, hidden until something new happens |
 | Shift+Backspace | everything in this tab done |
 | Cmd+Shift+Backspace | everything in all tabs done |
+| X, or Cmd+click / long press | select or unselect an entry; snooze, done, Address and Copy then act on every selected one |
+| Shift+Up / Shift+Down | extend the selection |
+| Cmd+A | select every entry in the tab |
+| Esc | clear the selection |
 | Cmd+Z | undo |
 | Space | expand earlier events |
 

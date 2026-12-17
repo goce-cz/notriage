@@ -105,6 +105,8 @@ func shortcutMalformedMakesFileInvalid(_ json: String) {
     #expect(KeyShortcut.problem(KeyShortcut(key: 6, modifiers: [.command, .shift])) == .usedByPanel("Undo"))
     #expect(KeyShortcut.problem(KeyShortcut(key: 13, modifiers: [.command])) == .usedByPanel("Close"))
     #expect(KeyShortcut.problem(KeyShortcut(key: 43, modifiers: [.command])) == .usedByPanel("Settings"))
+    #expect(KeyShortcut.problem(KeyShortcut(key: 0, modifiers: [.command])) == .usedByPanel("Select All"))
+    #expect(KeyShortcut.problem(KeyShortcut(key: 0, modifiers: [.command, .shift])) == nil)
     #expect(KeyShortcut.problem(KeyShortcut(key: 51, modifiers: [.command, .shift])) == .usedByPanel("Done All"))
     #expect(KeyShortcut.problem(KeyShortcut(key: 117, modifiers: [.command, .shift])) == .usedByPanel("Done All"))
     // With another modifier they are free.

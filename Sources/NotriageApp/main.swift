@@ -10,6 +10,7 @@ import AppKit
 //   NotriageApp --render <file.png> [--live] [--tab name] [--dark|--light] [--snoozing N] [--done-pending] [--drag DX] [--select N] [--expand] [--toast text]
 //                            draw the panel with demo data to a PNG and exit
 //                            Address: [--address-pending] [--picker] [--picker-query text] [--picker-down N] [--sent N] [--no-agents]
+//                            Multi-select: [--mark 1,3,4] (with --snoozing N, --done-pending, --drag DX: all marked cards)
 //   NotriageApp --render-settings <file.png> [--section name] [--dark|--light] [--window] [--load-error] [--changed]
 //                            [--recording] [--hotkey-rejected] [--hotkey-failed] [--hotkey-none]
 //                            draw the settings window's panes to PNGs and exit (see SettingsRender.swift)

@@ -111,6 +111,7 @@ public struct KeyShortcut: Codable, Hashable, Sendable {
         if m == [.command] {
             if ch == "w" { return .usedByPanel("Close") }
             if ch == "," { return .usedByPanel("Settings") }
+            if ch == "a" { return .usedByPanel("Select All") }
         }
         if m == [.command, .shift], s.key == KeyCode.delete || s.key == KeyCode.forwardDelete {
             return .usedByPanel("Done All")

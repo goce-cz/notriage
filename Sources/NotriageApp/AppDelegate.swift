@@ -27,10 +27,20 @@ final class FloatingPanel: NSPanel {
     override var canBecomeMain: Bool { false }
 
     override func sendEvent(_ event: NSEvent) {
+        if event.type == .leftMouseDown { PointerPress.downAt = event.timestamp }
         if event.type == .keyDown, onKey?(event) == true { return }
         if event.type == .scrollWheel, onScroll?(event) == true { return }
         super.sendEvent(event)
     }
+}
+
+/// The pointer press in progress in the panel, so a long press and a drag can tell whether they belong to one press.
+@MainActor
+enum PointerPress {
+    /// When the left button last went down in the panel (event time).
+    static var downAt: Double?
+    /// The press the left button is held in, nil when it is up.
+    static var current: Double? { NSEvent.pressedMouseButtons & 1 != 0 ? downAt : nil }
 }
 
 /// Menu bar item, panel, settings window, hotkey and refresh timer.

@@ -172,6 +172,9 @@ final class PanelModel {
         var translation: CGFloat = 0
         /// Esc (or another key) during the drag: the card went back to rest; the rest of the gesture does nothing.
         var cancelled = false
+        /// The card dragged is marked: every marked card moves with it and the release acts on all of them. A drag on
+        /// an unmarked card moves and acts on that card alone, the marks staying as they are.
+        var batch = false
         var position: CGFloat { base + translation }
     }
     private(set) var drag: Drag?
@@ -186,6 +189,9 @@ final class PanelModel {
     @ObservationIgnored var entryFrames: [String: CGRect] = [:]
     /// When a link in a comment was last opened (system uptime), so a double click on a link does not also open the entry.
     @ObservationIgnored var linkOpenedAt: Double?
+    /// The mark a long press toggled, and the pointer press it happened in (`PointerPress`): a drag that starts in that
+    /// same press undoes it (a long press that turns into a drag is a drag).
+    @ObservationIgnored private var longPressToggle: (key: String, press: Double)?
     /// One undo step: the states as they were before one action. A single done or snooze holds one state;
     /// a bulk done holds every state of the batch plus the tab and selection to go back to.
     struct UndoStep {
@@ -196,6 +202,8 @@ final class PanelModel {
         var overrules: Set<String> = []
         /// A bulk action on the set-aside row: undo puts the focus back on that row, expanded or collapsed as it was.
         var setAsideRow: (open: Bool, tab: TriageTab)? = nil
+        /// An action on marked entries: undo marks them again.
+        var marked: Set<String> = []
     }
     private var undoStack: [UndoStep] = []
 
@@ -320,6 +328,9 @@ final class PanelModel {
     static func updates(_ count: Int) -> String { count == 1 ? "1 update" : "\(count) updates" }
     /// Toasts after a bulk action on the set-aside row: "2 updates done", "Snoozed 2 updates until tomorrow 9:00".
     static func setAsideDoneToast(count: Int) -> String { "\(updates(count)) done" }
+    /// "4 done", "4 snoozed until tomorrow 9:00": an action on marked entries.
+    static func markedDoneToast(count: Int) -> String { "\(count) done" }
+    static func markedSnoozeToast(count: Int, label: String) -> String { "\(count) snoozed until \(inSentence(label))" }
     static func setAsideSnoozeToast(count: Int, label: String) -> String { "Snoozed \(updates(count)) until \(inSentence(label))" }
 
     /// An entry's events as rows, split at its last done. Snoozing plays no part.
@@ -755,6 +766,9 @@ final class PanelModel {
         drag = nil
         ui.expanded = []
         ui.setAsideOpen = false
+        ui.marked = []
+        ui.markAnchor = nil
+        ui.markBase = []
         recompute()
     }
 
@@ -832,19 +846,64 @@ final class PanelModel {
 
     /// The card's horizontal offset as drawn: following the drag, else at the keyboard's slide position.
     func cardOffset(_ key: String) -> CGFloat {
-        if let d = drag, d.key == key, !d.cancelled {
+        guard slides(key) else { return 0 }
+        if let d = drag, !d.cancelled {
             return SlideAxis.visualOffset(forOffset: d.position, optionCount: options.count, leftSteps: leftSteps)
         }
-        return ui.slideTarget == key ? SlideAxis.offset(forSlide: ui.slide) : 0
+        return SlideAxis.offset(forSlide: ui.slide)
     }
 
-    func slide(of key: String) -> Int { ui.slideTarget == key ? ui.slide : 0 }
-    func isDragging(_ key: String) -> Bool { drag.map { $0.key == key && !$0.cancelled } ?? false }
+    func slide(of key: String) -> Int { slides(key) ? ui.slide : 0 }
+    func isDragging(_ key: String) -> Bool { drag.map { !$0.cancelled } == true && slides(key) }
+
+    /// Whether `key`'s card moves on the slide axis now. During a drag: the card dragged, or every marked card when it
+    /// is one of them. Otherwise the keyboard's: every marked card while the marks are acted on, else the focused card
+    /// (or the set-aside row).
+    func slides(_ key: String) -> Bool {
+        if let d = drag, !d.cancelled { return d.batch ? ui.marked.contains(key) : d.key == key }
+        return ui.actsOnMarked ? ui.marked.contains(key) : ui.slideTarget == key
+    }
+
+    /// How many marked entries the slide and the entry keys act on now: 0 when they act on one card (or the set-aside
+    /// row), as without marks.
+    var markedInPlay: Int {
+        if let d = drag, !d.cancelled { return d.batch ? ui.marked.count : 0 }
+        return ui.actsOnMarked ? ui.marked.count : 0
+    }
+
+    func isMarked(_ key: String) -> Bool { ui.marked.contains(key) }
+
+    // MARK: - Marks by pointer (long press, Cmd+click)
+
+    /// Cmd+click on a card, or a long press: its mark on or off, and the focus on it. Tab entries only.
+    func toggleMark(_ key: String) {
+        guard picker == nil, entries(ui.tab).contains(where: { $0.key == key }) else { return }
+        if let d = drag, !d.cancelled { cancelDrag() }
+        longPressToggle = nil
+        ui.slide = 0
+        ui.selected = key
+        if ui.marked.contains(key) { ui.marked.remove(key) } else { ui.marked.insert(key) }
+        ui.markAnchor = nil
+    }
+
+    /// A long press on a card toggles its mark at once (so it shows while the button is still down). `press` names the
+    /// pointer press (`PointerPress.current`): when a drag starts in that same press, the toggle is undone.
+    func longPress(_ key: String, press: Double?) {
+        guard drag == nil else { return }
+        toggleMark(key)
+        if let press, entries(ui.tab).contains(where: { $0.key == key }) { longPressToggle = (key, press) }
+    }
 
     /// A horizontal drag started on an entry of the active tab, an expanded set-aside entry or the set-aside row
     /// (`UIState.setAsideHeaderKey`, expanded or not): it becomes the selection; the card starts where it stands.
-    func dragBegan(_ key: String) {
+    /// `press` names the pointer press for a mouse drag (`PointerPress.current`), nil for a trackpad swipe.
+    func dragBegan(_ key: String, press: Double? = nil) {
         guard picker == nil else { return }   // the picker covers the list
+        // A long press that turned into a drag is a drag: its mark goes back as it was.
+        if let lp = longPressToggle, let press, lp.key == key, lp.press == press {
+            if ui.marked.contains(key) { ui.marked.remove(key) } else { ui.marked.insert(key) }
+        }
+        longPressToggle = nil
         if entries(ui.tab).contains(where: { $0.key == key }) {
             select(key)
         } else if ui.setAsideOpen, setAside.contains(where: { $0.key == key }) {
@@ -855,7 +914,7 @@ final class PanelModel {
             return
         }
         if ui.slide == 0 { options = makeOptions(clock(), settings.snooze) }
-        drag = Drag(key: key, base: SlideAxis.offset(forSlide: ui.slide))
+        drag = Drag(key: key, base: SlideAxis.offset(forSlide: ui.slide), batch: ui.marked.contains(key))
     }
 
     func dragChanged(_ key: String, translation: CGFloat) {
@@ -874,9 +933,19 @@ final class PanelModel {
         guard !d.cancelled, ui.slideTarget == key else { return }
         let s = SlideAxis.slide(forOffset: d.base + translation, optionCount: options.count, leftSteps: leftSteps)
         let before = KeyReducer.normalized(ui, navContext)
-        let (next, effect) = KeyReducer.release(ui, at: s, navContext)
+        // An unmarked card dragged acts alone: the marks are out of play for the release and stay as they were.
+        var state = ui
+        if !d.batch { state.marked = [] }
+        var (next, effect) = KeyReducer.release(state, at: s, navContext)
+        if !d.batch { next.marked = ui.marked; next.markAnchor = ui.markAnchor; next.markBase = ui.markBase }
         ui = next
-        if let effect { perform(effect, before: before) }
+        if let effect { perform(effect, before: d.batch ? before : without(marksOf: before)) }
+    }
+
+    private func without(marksOf state: UIState) -> UIState {
+        var s = state
+        s.marked = []
+        return s
     }
 
     /// Esc or another key during a drag: back to rest, the rest of the gesture is ignored.
@@ -903,12 +972,14 @@ final class PanelModel {
         if let key {
             let tabs = [tab] + TriageTab.allCases.filter { $0 != tab }
             if let found = tabs.first(where: { entries($0).contains { $0.key == key } }) {
+                if found != ui.tab { clearMarks() }
                 ui.tab = found
                 ui.selected = key
                 ui = KeyReducer.normalized(ui, navContext)
                 return true
             }
             if setAside.contains(where: { $0.key == key }) {
+                clearMarks()
                 ui.setAsideOpen = true
                 ui.focus = .setAside(key)
                 ui = KeyReducer.normalized(ui, navContext)
@@ -920,9 +991,16 @@ final class PanelModel {
     }
 
     func selectTab(_ tab: TriageTab) {
+        if tab != ui.tab { clearMarks() }
         ui.tab = tab
         ui.selected = nil
         ui = KeyReducer.normalized(ui, navContext)
+    }
+
+    private func clearMarks() {
+        ui.marked = []
+        ui.markAnchor = nil
+        ui.markBase = []
     }
 
     /// The menu bar item's "Mark Tab Done" / "Mark Everything Done": the same path as the keys.
@@ -960,22 +1038,24 @@ final class PanelModel {
             // `ui` was already moved on by the reducer; undo goes back to the tab and selection from before the key.
             let previous = keys.map { states[$0] ?? ItemState(key: $0) }
             undoStack.append(UndoStep(states: previous, tab: before.tab, selected: before.selected))
-            dropOverrules(Set(keys))
-            for var s in previous {
-                s.markDone(at: now)
+            writeDone(previous, now: now)
+            show(Self.batchToast(count: keys.count, allTabs: allTabs), canUndo: true)
+        case .doneMarked(let keys):
+            guard !keys.isEmpty else { return }
+            writeDone(rememberMarked(keys, before: before), now: now)
+            show(Self.markedDoneToast(count: keys.count), canUndo: true)
+        case .snoozeMarked(let keys, let index):
+            guard !keys.isEmpty, options.indices.contains(index) else { return }
+            let option = options[index]
+            for var s in rememberMarked(keys, before: before) {
+                snooze(&s, until: option.until, now: now)
                 write(s)
             }
             recompute()
-            show(Self.batchToast(count: keys.count, allTabs: allTabs), canUndo: true)
+            show(Self.markedSnoozeToast(count: keys.count, label: option.label), canUndo: true)
         case .doneSetAside(let keys):
             guard !keys.isEmpty else { return }
-            let previous = rememberSetAsideRow(keys, before: before)
-            dropOverrules(Set(keys))
-            for var s in previous {
-                s.markDone(at: now)
-                write(s)
-            }
-            recompute()
+            writeDone(rememberSetAsideRow(keys, before: before), now: now)
             show(Self.setAsideDoneToast(count: keys.count), canUndo: true)
         case .snoozeSetAside(let keys, let index):
             guard !keys.isEmpty, options.indices.contains(index) else { return }
@@ -1022,6 +1102,10 @@ final class PanelModel {
             } else if let tab = step.tab {
                 ui.tab = tab
                 ui.selected = step.selected
+                // An action on marked entries: they come back marked, ready for another try.
+                ui.marked = step.marked
+                ui.markAnchor = nil
+                ui.markBase = []
                 ui = KeyReducer.normalized(ui, navContext)
             } else if let key = step.states.first?.key, let tab = TriageTab.allCases.first(where: { entries($0).contains { $0.key == key } }) {
                 ui.tab = tab
@@ -1375,6 +1459,23 @@ final class PanelModel {
         overruled.subtract(dropped)
         saveOverrules()
         if !undoStack.isEmpty { undoStack[undoStack.count - 1].overrules = dropped }
+    }
+
+    /// Done for every state of a bulk action (whose undo step was just pushed): written, overrules dropped, recomputed.
+    private func writeDone(_ previous: [ItemState], now: Date) {
+        dropOverrules(Set(previous.map(\.key)))
+        for var s in previous {
+            s.markDone(at: now)
+            write(s)
+        }
+        recompute()
+    }
+
+    /// One undo step for an action on marked entries: their states, and the tab, focus and marks to go back to.
+    private func rememberMarked(_ keys: [String], before: UIState) -> [ItemState] {
+        let previous = keys.map { states[$0] ?? ItemState(key: $0) }
+        undoStack.append(UndoStep(states: previous, tab: before.tab, selected: before.selected, marked: before.marked))
+        return previous
     }
 
     /// One undo step for a bulk action on the set-aside row: every entry's state as it was, and the row to go back to.

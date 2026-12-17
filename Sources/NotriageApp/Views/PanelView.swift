@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import NotriageCore
 
@@ -123,11 +124,13 @@ struct PanelEntrySlot: View {
         let key = entry.key
         let aside = setAside != nil
         EntrySlot(entry: entry, timeline: model.timeline(for: entry), format: format,
-                  isSelected: model.ui.card == key, slide: model.slide(of: key), offset: model.cardOffset(key),
+                  isSelected: model.ui.card == key, isMarked: !aside && model.isMarked(key), slide: model.slide(of: key), offset: model.cardOffset(key),
                   isDragging: model.isDragging(key), optionLabels: model.optionLabels, leftSteps: model.leftActions, aiNote: setAside, agentMark: model.agentMark(key),
                   onToggleEarlier: { select(key, aside); model.handle(.space) },
                   onPickSlide: { model.pickSlide($0) },
                   onTap: { clicks in
+                      // Cmd+click: the card's mark on or off (tab entries; a set-aside card is never marked).
+                      if !aside, NSEvent.modifierFlags.contains(.command) { model.toggleMark(key); return }
                       let since = model.linkOpenedAt.map { ProcessInfo.processInfo.systemUptime - $0 }
                       let opens = DoubleClick.opensEntry(clickCount: clicks, secondsSinceLinkOpened: since)
                       if aside {
@@ -138,7 +141,8 @@ struct PanelEntrySlot: View {
                           model.select(key)
                       }
                   },
-                  drag: SlideDragHandlers(began: { model.dragBegan(key) },
+                  onLongPress: aside ? nil : { model.longPress(key, press: PointerPress.current) },
+                  drag: SlideDragHandlers(began: { model.dragBegan(key, press: PointerPress.current) },
                                           changed: { model.dragChanged(key, translation: $0) },
                                           ended: { model.dragEnded(key, translation: $0) },
                                           abandoned: { model.dragAbandoned(key) }))
@@ -281,18 +285,19 @@ struct BottomBar: View {
     }
 
     @ViewBuilder private func entryHints(_ ui: UIState, showOpen: Bool) -> some View {
-        // On the set-aside row the slide acts on every set-aside entry: the hints say "all".
-        let all = ui.focus == .setAsideHeader ? " all" : ""
+        // On the set-aside row the slide acts on every set-aside entry: the hints say "all"; on marked entries, how many.
+        let marks = model.markedInPlay
+        let all = ui.focus == .setAsideHeader ? " all" : (marks > 0 ? " \(marks)" : "")
         let step = model.pendingLeftStep
         // The next step further left, when there is one: "← Address", "← Copy".
         let further = SlideAxis.leftStep(at: ui.slide - 1, model.leftActions).map { $0 == .address ? "Address" : ($0 == .copy ? "Copy" : "Done") }
         if step == .copy {
             hint("→", "Back", .right)
-            hint("↵", (all.isEmpty ? "Copy" : "Copy all") + " for agent", .enter)
+            hint("↵", "Copy\(all) for agent", .enter)
         } else if step == .address {
             if let further { hint("←", further, .left) }
             hint("→", "Back", .right)
-            hint("↵", (all.isEmpty ? "Address" : "Address all") + " with agent", .enter)
+            hint("↵", "Address\(all) with agent", .enter)
         } else if step == .done {
             if let further { hint("←", further, .left) }
             hint("→", "Back", .right)
@@ -301,6 +306,14 @@ struct BottomBar: View {
             hint("←", "Sooner", .left)
             hint("→", "Later", .right)
             hint("↵", "Snooze\(all) until \(inSentence(model.options[ui.snoozeStep - 1].label))", .enter)
+        } else if marks > 0 {
+            // Marks at rest: how many, and what acts on them.
+            Text("\(marks) selected").font(.system(size: 12, weight: .medium)).foregroundStyle(p.acc).lineLimit(1)
+                .padding(.vertical, 4).padding(.leading, 6).padding(.trailing, 2)
+            hint("X", ui.selected.map(ui.marked.contains) == true ? "Unselect" : "Select", .toggleMark)
+            hint("→", "Snooze", .right)
+            hint("⌫", "Done", .delete)
+            if model.canUndo { hint("⌘Z", "Undo", .undo) }
         } else if case .summary? = ui.focus {
             hint("↵", "Go to entry", .enter)
         } else if ui.focus == .setAsideHeader {
@@ -325,7 +338,9 @@ struct BottomBar: View {
     }
 
     @ViewBuilder private func right(showNextTab: Bool) -> some View {
-        if model.picker != nil || model.ui.slide != 0 { hint("esc", "Cancel", .escape) } else if showNextTab { hint("⇥", "Next tab", .nextTab) }
+        if model.picker != nil || model.ui.slide != 0 { hint("esc", "Cancel", .escape) }
+        else if !model.ui.marked.isEmpty { hint("esc", "Clear", .escape) }
+        else if showNextTab { hint("⇥", "Next tab", .nextTab) }
     }
 
     private func hint(_ key: String, _ label: String, _ action: KeyAction) -> some View {
