@@ -12,13 +12,20 @@ import NotriageCore
 /// `--no-start-here` the error line stands alone.
 /// Address (hand an entry to an agent thread; demo threads, nothing is launched): `[--address-pending] [--picker]
 /// [--picker-query <text>] [--picker-down N] [--sent N] [--no-agents]`. `--address-pending`: the selected card (or the
-/// set-aside row with `--set-aside`) two steps left. `--picker`: Enter there, the thread picker open; `--picker-query` types
+/// set-aside row with `--set-aside`) at "Address with agent", the first step left. `--picker`: Enter there, the thread picker open; `--picker-query` types
 /// into its search, `--picker-down` moves the selection. `--sent N`: the N-th entry of the tab handed to the newest demo
 /// thread, so its "Sent to agent" mark shows. `--no-agents`: Address off in settings (the slide axis as before it).
-/// `--copy-pending`: the selected card (or the set-aside row) at "Copy for agent", the last step left. `--no-providers`:
-/// no agent CLI installed (Copy right after Done). The demo's newest Claude thread was created in the Claude app.
+/// `--copy-pending`: the selected card (or the set-aside row) at "Copy for agent". `--done-pending`: at "Done", the last
+/// step left. `--no-providers`: no agent CLI installed (Copy is the first step, then Done). The demo's newest Claude thread was created in the Claude app.
 /// Multi-select: `[--mark 1,3,4]` marks those entries of the tab (1-based); the slide flags then act on all of them.
+/// Back from snooze: `[--back-from-snooze <key>[,<key>…]] [--snoozed-at D,HH:MM] [--width W]`: those entries snoozed
+/// D days ago at HH:MM (default 1,14:10) until today 9:00 through the model, the clock then moved on to the demo's now,
+/// so their cards show the clock mark. `--width`: the panel narrower (or wider) than usual.
 /// Renders the panel with demo data (or live data with --live) offscreen to a PNG (2x), so the look can be checked without a screen.
+/// The renders' clock: the demo's now, moved back while `--back-from-snooze` snoozes.
+@MainActor private final class DemoClock { var now = DemoData.now }
+@MainActor private let demoClock = DemoClock()
+
 @MainActor
 enum Renderer {
     static func run(_ args: [String]) -> Int32 {
@@ -77,7 +84,7 @@ enum Renderer {
                 source = FailingInsightsSource(error: AIError.cliFailed(status: 1, message: "API Error: 529 {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}"))
             }
             if args.contains("--ai-busy") || args.contains("--ai-generating") { source = UncachedInsightsSource(base: DemoInsightsSource()) }
-            model = DemoData.makeModel(settings: settings, insights: source)
+            model = DemoData.makeModel(settings: settings, insights: source, clock: { demoClock.now })
             if args.contains("--no-providers") { model.agents = .fake(installed: []) }
             model.startGeneration = { _, _ in }   // renders never run anything in the background
             model.insightsDebounce = 0
@@ -89,6 +96,22 @@ enum Renderer {
                 // --ai-generating: the first generation never answers. --ai-busy: a second sync starts a newer one.
                 if !args.contains("--ai-generating") { model.generateInsightsNow() }
                 if args.contains("--ai-busy") { model.apply(DemoData.panelData) }
+            }
+            // --back-from-snooze: snoozed earlier through the model, then the snooze runs out (the panel was closed meanwhile).
+            if let list = value("--back-from-snooze") {
+                let parts = (value("--snoozed-at") ?? "1,14:10").split(separator: ",")
+                let days = parts.first.flatMap { Int($0) } ?? 1
+                demoClock.now = DemoData.at(days, parts.count > 1 ? String(parts[1]) : "14:10")
+                let keys = list.split(separator: ",").map(String.init)
+                do { _ = try model.agentSnooze(keys, until: .until(DemoData.at(0, "09:00"))) } catch {
+                    FileHandle.standardError.write(Data("--back-from-snooze: \(error)\n".utf8))
+                    return 2
+                }
+                demoClock.now = DemoData.now
+                model.panelDidOpen(); model.panelDidClose()
+                for k in keys where model.snoozeReturn(k) == nil {
+                    FileHandle.standardError.write(Data("--back-from-snooze: \(k) shows no mark (new activity after 9:00?)\n".utf8))
+                }
             }
         }
         model.panelDidOpen()
@@ -119,11 +142,16 @@ enum Renderer {
         }
         // --expand: Space on the focus as it stands after --select / --set-aside-open (expands that card's earlier events).
         if args.contains("--expand") { model.handle(.space) }
-        // --snoozing N: N times Right; a negative N is Left instead (--snoozing -1: done pending). --done-pending: the same as -1.
+        // --snoozing N: N times Right; a negative N is Left instead (--snoozing -1: the first step left, Address when it
+        // exists). --done-pending: Left until Done, the last step.
         if let n = value("--snoozing").flatMap(Int.init) {
             for _ in 0..<abs(n) { model.handle(n < 0 ? .left : .right) }
         }
-        if args.contains("--done-pending") { model.handle(.left) }
+        /// Left until `step` is pending (or the last step is reached).
+        func left(to step: LeftStep) {
+            for _ in 0..<model.leftSteps where model.pendingLeftStep != step { model.handle(.left) }
+        }
+        if args.contains("--done-pending") { left(to: .done) }
         // Address: never lists real threads or launches anything (the demo model has fake agent services).
         if let n = value("--sent").flatMap(Int.init) {
             let keys = model.entries(model.ui.tab).map(\.key)
@@ -134,9 +162,9 @@ enum Renderer {
                 }
             }
         }
-        if args.contains("--address-pending") || args.contains("--picker") { model.handle(.left); model.handle(.left) }
-        // --copy-pending: the card at "Copy for agent" (the last step left).
-        if args.contains("--copy-pending") { for _ in 0..<model.leftSteps { model.handle(.left) } }
+        if args.contains("--address-pending") || args.contains("--picker") { left(to: .address) }
+        // --copy-pending: the card at "Copy for agent".
+        if args.contains("--copy-pending") { left(to: .copy) }
         if args.contains("--picker") { model.handle(.enter) }
         if let q = value("--picker-query") { model.picker?.setQuery(q) }
         if let n = value("--picker-down").flatMap(Int.init) { for _ in 0..<max(0, n) { model.handle(.down) } }
@@ -159,7 +187,8 @@ enum Renderer {
         if let text = value("--toast") { model.show(text, canUndo: true) }
 
         let scheme: ColorScheme = args.contains("--light") ? .light : .dark
-        let view = PanelView(model: model, scrolls: false)
+        let width = value("--width").flatMap(Double.init).map { CGFloat($0) } ?? Metrics.panelWidth
+        let view = PanelView(model: model, scrolls: false, width: width)
             .padding(24)
             .background(scheme == .dark ? Color(hex: 0x14171c) : Color(hex: 0xf2f4f7))
             .environment(\.colorScheme, scheme)
@@ -183,11 +212,12 @@ enum Renderer {
 extension DemoData {
     /// Demo mode: in-memory state seeded with the demo's earlier dones, the local hide rule and option list, a fixed clock.
     /// Insights come from the canned demo source; whether they show follows `settings.ai` (see `aiSettings`).
+    /// `clock`: the demo's fixed now unless a check or render moves time on.
     @MainActor static func makeModel(settings: Settings = Settings(), insights: InsightsSource = DemoInsightsSource(),
-                                     overrules: OverruleStore = InMemoryOverruleStore()) -> PanelModel {
-        let store = InMemoryStore()
-        for s in states { try? store.put(s) }
-        let model = PanelModel(source: DemoDataSource(), store: store, hide: demoHide, settings: settings, clock: { now },
+                                     overrules: OverruleStore = InMemoryOverruleStore(), store: StateStore = InMemoryStore(),
+                                     clock: @escaping () -> Date = { now }) -> PanelModel {
+        for s in states where (try? store.get(s.key)) == nil { try? store.put(s) }
+        let model = PanelModel(source: DemoDataSource(), store: store, hide: demoHide, settings: settings, clock: clock,
                                insights: insights, overrules: overrules)
         // Demo threads and a launcher that only records: the demo never lists real threads or opens a terminal.
         model.agents = .fake()

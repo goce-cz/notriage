@@ -308,3 +308,22 @@ private let modernMeta: [String: Any] = ["io.modelcontextprotocol/protocolVersio
     #expect(mcpParseKey("https://github.com/o/r/pull/7/files") == "o/r#7")
     for bad in ["o/r", "o#1", "o/r#x", "o/r#0", "/r#1", "o/#1", "a b/r#1", "https://github.com/o/r", ""] { #expect(mcpParseKey(bad) == nil, "\(bad)") }
 }
+
+@Test func mcpListMarksEntriesBackFromSnooze() async throws {
+    let clock = TestClock(t0)
+    let (d, _) = makeDispatcher(clock: clock)
+    let until = t0.addingTimeInterval(3600)
+    #expect(!(await call(d, "snooze", ["keys": ["o/q#3"], "until": mcpISO(until)])).isError)
+    func entry(_ key: String) async -> [String: Any]? {
+        let tabs = (await call(d, "list_inbox")).structured?["tabs"] as? [[String: Any]] ?? []
+        return tabs.flatMap { $0["entries"] as? [[String: Any]] ?? [] }.first { $0["key"] as? String == key }
+    }
+    clock.now = until.addingTimeInterval(60)
+    #expect(await entry("o/q#3")?["back_from_snooze"] as? Bool == true)
+    #expect(await entry("o/r#2")?["back_from_snooze"] == nil, "only on the entry that came back")
+    let detail = await call(d, "get_entry", ["key": "o/q#3"])
+    #expect(detail.structured?["back_from_snooze"] as? Bool == true)
+    // Marked done: gone.
+    #expect(!(await call(d, "mark_done", ["keys": ["o/q#3"]])).isError)
+    #expect(await entry("o/q#3") == nil)
+}

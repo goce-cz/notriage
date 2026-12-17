@@ -2,27 +2,28 @@ import CoreGraphics
 
 /// A step left of rest on the slide axis: what confirming it does.
 enum LeftStep: Equatable {
-    /// Mark the entry done.
-    case done
     /// "Address with agent": hand the entry to a coding-agent thread (the thread picker).
     case address
     /// "Copy for agent": the hand-off message on the pasteboard.
     case copy
+    /// Mark the entry done. Always the far end, so a careless long swipe left is Done.
+    case done
 
-    /// The steps that exist, nearest first: done always; address while "Address" is on with a provider available;
-    /// copy whenever "Address" is on in settings (it needs no provider).
+    /// The steps that exist, nearest first: address while "Address" is on with a provider available; copy whenever
+    /// "Address" is on in settings (it needs no provider); done always, last.
     static func available(address: Bool, copy: Bool) -> [LeftStep] {
-        [.done] + (address ? [.address] : []) + (copy ? [.copy] : [])
+        (address ? [.address] : []) + (copy ? [.copy] : []) + [.done]
     }
 }
 
 /// The one horizontal axis an entry's card moves on, shared by the keys, a pointer drag and a trackpad swipe:
 ///
-///     copy (-3) <- address (-2) <- done (-1) <- rest (0) -> option 1 -> option 2 -> ...
+///     done (-3) <- copy (-2) <- address (-1) <- rest (0) -> option 1 -> option 2 -> ...
 ///
-/// Left of rest are the `LeftStep`s that exist (`LeftStep.available`), nearest first: done, then address (when on
-/// with a provider), then copy (when Address is on in settings). Without a provider copy is at -2; with Address off
-/// only done is there. Positions are card offsets in points. The keyboard puts the card exactly at
+/// Left of rest are the `LeftStep`s that exist (`LeftStep.available`), nearest first: address (when on with a
+/// provider), then copy (when Address is on in settings), then done, always the far end. Without a provider it is
+/// copy (-1), done (-2); with Address off only done (-1) is there. Anything past the last step is that step, so a
+/// drag or swipe left as far as it goes is Done. Positions are card offsets in points. The keyboard puts the card exactly at
 /// `offset(forSlide:)`; a drag moves it 1:1 with the pointer and the slide position is the furthest step whose rest
 /// offset the card has reached, so a drag paused at a step looks exactly like the keyboard at that step. Pure, so the
 /// self check covers it.
@@ -53,14 +54,15 @@ enum SlideAxis {
         return CGFloat(slide) * step + (slide > 0 ? lead : -lead)
     }
 
-    /// The slide position of a card at offset `x`: the furthest step it has fully uncovered.
+    /// The slide position of a card at offset `x`: the furthest step it has fully uncovered. Left, never past the last
+    /// step (done): however far a drag goes, it ends there.
     static func slide(forOffset x: CGFloat, optionCount: Int, leftSteps: Int = 1) -> Int {
         if optionCount > 0, x >= offset(forSlide: 1) { return min(optionCount, Int(((x - lead) / step).rounded(.down))) }
         if x <= offset(forSlide: -1) { return -min(max(1, leftSteps), Int(((-x - lead) / step).rounded(.down))) }
         return 0
     }
 
-    /// Where the card is drawn for a pointer at offset `x`: 1:1 between the leftmost step (done, address or copy) and the
+    /// Where the card is drawn for a pointer at offset `x`: 1:1 between the leftmost step (done) and the
     /// last option, with resistance past either end.
     static func visualOffset(forOffset x: CGFloat, optionCount: Int, leftSteps: Int = 1) -> CGFloat {
         let high = offset(forSlide: max(0, optionCount))

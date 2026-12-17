@@ -51,7 +51,8 @@ public final class MCPTools: Sendable {
                     after its rules, snoozes and done marks, grouped by tab (direct = review asked of the user by name, team = \
                     review asked of one of the user's teams, mine = the user's own pull requests needing action, assigned, \
                     mention). Each entry has a stable `key` (owner/repo#number) to pass to the other tools, the reason it is \
-                    listed, its URL and last update. Also returns the snooze options from the user's settings. Read-only. \
+                    listed, its URL and last update; `back_from_snooze: true` marks one whose snooze ran out with nothing new since. \
+                    Also returns the snooze options from the user's settings. Read-only. \
                     The data is what the Notriage app shows right now.
                     """,
                 "inputSchema": [
@@ -211,6 +212,7 @@ public final class MCPTools: Sendable {
         ]
         if let until = e.snoozedUntil { j["snoozed_until"] = mcpISO(until) }
         if let agent = e.sentToAgent { j["sent_to_agent"] = agent.rawValue }
+        if e.backFromSnooze { j["back_from_snooze"] = true }
         return j
     }
 

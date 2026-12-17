@@ -31,6 +31,7 @@ open notriage/dist/Notriage.app --args --demo
 | Up / Down | move between entries |
 | Tab / Shift+Tab | switch tabs |
 | Right, then Right / Left, Enter | snooze: pick a time, confirm (Esc cancels) |
+| Left, then Left / Right, Enter | Address with agent, Copy for agent, then Done at the far end (a long swipe or drag left is Done) |
 | Enter | open on GitHub |
 | Backspace | done, hidden until something new happens |
 | Shift+Backspace | everything in this tab done |

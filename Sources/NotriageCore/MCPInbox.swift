@@ -19,18 +19,21 @@ public struct MCPInboxEntry: Sendable, Equatable {
     public var snoozedUntil: Date?
     /// The coding-agent provider the entry was handed to, if any (`ItemState.sentToAgent`).
     public var sentToAgent: AgentProvider?
+    /// Visible again because its snooze ran out, nothing new since (`backFromSnooze`).
+    public var backFromSnooze: Bool
 
     public init(key: String, tab: Tab, repo: String, number: Int, title: String, url: String, reason: String, updatedAt: Date,
-                isPullRequest: Bool, snoozedUntil: Date? = nil, sentToAgent: AgentProvider? = nil) {
+                isPullRequest: Bool, snoozedUntil: Date? = nil, sentToAgent: AgentProvider? = nil, backFromSnooze: Bool = false) {
         self.key = key; self.tab = tab; self.repo = repo; self.number = number; self.title = title; self.url = url
         self.reason = reason; self.updatedAt = updatedAt; self.isPullRequest = isPullRequest
-        self.snoozedUntil = snoozedUntil; self.sentToAgent = sentToAgent
+        self.snoozedUntil = snoozedUntil; self.sentToAgent = sentToAgent; self.backFromSnooze = backFromSnooze
     }
 
     /// From a triaged entry.
-    public init(_ e: Entry, snoozedUntil: Date? = nil, sentToAgent: AgentProvider? = nil) {
+    public init(_ e: Entry, snoozedUntil: Date? = nil, sentToAgent: AgentProvider? = nil, backFromSnooze: Bool = false) {
         self.init(key: e.key, tab: e.tab, repo: e.repo, number: e.number, title: e.title, url: e.url, reason: e.reason,
-                  updatedAt: e.updatedAt, isPullRequest: e.url.contains("/pull/"), snoozedUntil: snoozedUntil, sentToAgent: sentToAgent)
+                  updatedAt: e.updatedAt, isPullRequest: e.url.contains("/pull/"), snoozedUntil: snoozedUntil, sentToAgent: sentToAgent,
+                  backFromSnooze: backFromSnooze)
     }
 }
 

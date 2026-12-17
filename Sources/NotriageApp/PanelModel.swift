@@ -462,6 +462,12 @@ final class PanelModel {
 
     /// The provider an entry was last handed to, until it is marked done.
     func agentMark(_ key: String) -> AgentProvider? { states[key]?.sentToAgent }
+    /// The entry came back because its snooze ran out on its own, nothing new by others since: when it was snoozed and
+    /// until when (the clock mark on its card). nil for anything else, a card woken early included.
+    func snoozeReturn(_ key: String) -> SnoozeReturn? {
+        guard let data, let e = entry(key) else { return nil }
+        return backFromSnooze(e, state: states[key], snapshot: data.snapshot, now: clock(), settings: settings, timeline: data.timelines[key])
+    }
 
     /// The set-aside row has the focus (it slides and takes ⌫ for every set-aside entry).
     var setAsideRowFocused: Bool { ui.focus == .setAsideHeader && !setAside.isEmpty }
@@ -723,9 +729,10 @@ final class PanelModel {
         settings = new
         if agentsChanged {
             refreshAgentAvailability()
-            // The steps beyond done changed (Address switched, a provider gone): a card past done goes back to rest.
+            // The steps left of rest changed (Address switched, a provider gone): every position there means something
+            // else now, so a card left of rest goes back to rest.
             if leftActions != stepsBefore {
-                if ui.slide < -1 { ui.slide = 0 }
+                if ui.slide < 0 { ui.slide = 0 }
                 if drag != nil { drag = nil; if ui.slide < 0 { ui.slide = 0 } }
             }
         }
@@ -1291,7 +1298,7 @@ final class PanelModel {
         for t in TriageTab.allCases where tab == nil || tab == t {
             for e in triagedNow?[t] ?? [] {
                 switch agentStatus(e, data: data, now: now) {
-                case .visible: out.append(MCPInboxEntry(e, sentToAgent: states[e.key]?.sentToAgent))
+                case .visible: out.append(MCPInboxEntry(e, sentToAgent: states[e.key]?.sentToAgent, backFromSnooze: agentBack(e, data: data, now: now)))
                 case .snoozed(let until) where includeSnoozed:
                     out.append(MCPInboxEntry(e, snoozedUntil: until, sentToAgent: states[e.key]?.sentToAgent))
                 default: break
@@ -1309,8 +1316,13 @@ final class PanelModel {
         let status = agentStatus(e, data: data, now: clock())
         let s = states[key]
         let until: Date? = { if case .snoozed(let u) = status { return u }; return nil }()
-        return MCPInboxEntryDetail(entry: MCPInboxEntry(e, snoozedUntil: until, sentToAgent: s?.sentToAgent), status: status,
+        return MCPInboxEntryDetail(entry: MCPInboxEntry(e, snoozedUntil: until, sentToAgent: s?.sentToAgent,
+                                                        backFromSnooze: status == .visible && agentBack(e, data: data, now: clock())), status: status,
                                    doneAt: s?.doneAt, viewer: data.snapshot.viewer, timeline: data.timelines[key])
+    }
+
+    private func agentBack(_ e: Entry, data: PanelData, now: Date) -> Bool {
+        backFromSnooze(e, state: states[e.key], snapshot: data.snapshot, now: now, settings: settings, timeline: data.timelines[e.key]) != nil
     }
 
     private func agentTriaged(_ key: String) -> Entry? {

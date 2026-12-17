@@ -6,6 +6,8 @@ enum IconGlyph {
     case push, eye, fail, ok, more
     /// The four-pointed star of an AI summary on the rail.
     case sparkle
+    /// A clock face: an entry back from a snooze.
+    case clock
     case symbol(String)   // SF Symbol for kinds the mock has no icon for
 
     static func of(_ kind: TimelineKind) -> IconGlyph {
@@ -27,7 +29,7 @@ enum IconGlyph {
         case .fail: return p.red
         case .ok: return p.green
         case .symbol(let name): return name == "arrow.triangle.merge" ? p.acc : (name == "xmark.circle" ? p.red : p.t2)
-        case .push, .more: return p.t2
+        case .push, .more, .clock: return p.t2
         }
     }
 }
@@ -59,6 +61,9 @@ private struct GlyphShape: Shape {
             p.move(to: pt(12, 4)); p.addLine(to: pt(13.8, 9.2)); p.addLine(to: pt(19, 11)); p.addLine(to: pt(13.8, 12.8))
             p.addLine(to: pt(12, 18)); p.addLine(to: pt(10.2, 12.8)); p.addLine(to: pt(5, 11)); p.addLine(to: pt(10.2, 9.2))
             p.closeSubpath()
+        case .clock:
+            p.addEllipse(in: CGRect(x: 12 - 9, y: 12 - 9, width: 18, height: 18))
+            p.move(to: pt(12, 7)); p.addLine(to: pt(12, 12)); p.addLine(to: pt(15.5, 14))
         case .more, .symbol:
             break
         }
@@ -116,6 +121,15 @@ struct KeyCap: View {
             .padding(.horizontal, 5)
             .frame(minWidth: 18, minHeight: 18)
             .background(RoundedRectangle(cornerRadius: 5).fill(p.chip))
+    }
+}
+
+/// The bare clock, for the mark on a card back from a snooze.
+struct ClockMark: View {
+    var size: CGFloat = 11
+    var lineWidth: CGFloat = 1
+    var body: some View {
+        GlyphShape(glyph: .clock).stroke(style: StrokeStyle(lineWidth: lineWidth, lineCap: .round, lineJoin: .round)).frame(width: size, height: size)
     }
 }
 

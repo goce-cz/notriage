@@ -568,8 +568,8 @@ private struct AgentsSection: View {
         let a = c.settings.agents
         let on = SettingsUI.agentOptionsEnabled(a)
         Section {
-            ToggleRow("Address with an agent", "One step left of Done hands an entry to a Claude Code or Codex thread; "
-                      + "one more step copies it for an agent, to paste anywhere.",
+            ToggleRow("Address with an agent", "The first step left hands an entry to a Claude Code or Codex thread; "
+                      + "the next copies it for an agent, to paste anywhere. Done stays the far end.",
                       c.binding(\.agents.addressEnabled))
             ToggleRow("Claude Code", SettingsUI.agentProviderDetail(.claude, installed: c.agentInstalled(.claude)),
                       c.binding(\.agents.claudeEnabled))

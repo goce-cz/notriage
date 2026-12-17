@@ -118,14 +118,15 @@ struct UIState: Equatable {
     /// The set-aside row's key on the slide axis (drag, offsets, frames). Never an entry key.
     static let setAsideHeaderKey = "§set-aside"
     /// Where the selected entry's card stands on its one horizontal axis:
-    /// n < 0 = the n-th step left of rest pending (`LeftStep`, see `NavContext.leftActions`): -1 done (card nudged left,
-    /// "Done" in the gap on its right), then address and copy when they exist, each one step further, 0 = at rest,
+    /// n < 0 = the n-th step left of rest pending (`LeftStep`, see `NavContext.leftActions`): address and copy when they
+    /// exist, nearest first, then done, the last step (card nudged left, the step's label in the gap on its right), 0 = at rest,
     /// n > 0 = snooze in progress with the n-th option as the pick (card nudged right, option labels on its left).
     var slide = 0
-    /// The snooze pick, 0 when no snooze is in progress (also while done is pending).
+    /// The snooze pick, 0 when no snooze is in progress (also while a left step is pending).
     var snoozeStep: Int { max(0, slide) }
-    var isDonePending: Bool { slide == -1 }
-    /// The left step pending (done, address, copy), nil at rest or snoozing.
+    /// Done pending: the card at the last step left.
+    func isDonePending(_ ctx: NavContext) -> Bool { leftStep(ctx) == .done }
+    /// The left step pending (address, copy, done), nil at rest or snoozing.
     func leftStep(_ ctx: NavContext) -> LeftStep? { SlideAxis.leftStep(at: slide, ctx.leftActions) }
     /// Entries whose earlier events are shown.
     var expanded: Set<String> = []
@@ -160,9 +161,9 @@ struct NavContext: Equatable {
     var startHere: [String] = []
     /// Set-aside entry keys in display order; the row at the bottom of every tab.
     var setAside: [String] = []
-    /// "Address with agent" is a step left of done (on in settings, with a provider available).
+    /// "Address with agent" is the first step left (on in settings, with a provider available).
     var addressAvailable = false
-    /// "Copy for agent" is a step left of address (or of done without a provider): Address on in settings.
+    /// "Copy for agent" is the step after address (the first one without a provider): Address on in settings.
     var copyAvailable = false
     /// The steps left of rest, nearest first.
     var leftActions: [LeftStep] { LeftStep.available(address: addressAvailable, copy: copyAvailable) }
@@ -214,11 +215,11 @@ enum KeyReducer {
             s.selected = ctx.keys(s.tab).first
             clearMarks(&s)   // marks belong to the tab they were made on
         case .right:
-            // copy <- address <- done <- rest -> option 1 -> option 2 ...: Right goes one step back towards rest, then on.
+            // done <- copy <- address <- rest -> option 1 -> option 2 ...: Right goes one step back towards rest, then on.
             if s.slideTarget != nil || s.actsOnMarked { s.slide = s.slide < 0 ? s.slide + 1 : min(ctx.optionCount, s.slide + 1) }
         case .left:
-            // From a snooze, one option back (the first option goes back to rest); from rest, done pending; from done,
-            // address pending, then copy (those that exist).
+            // From a snooze, one option back (the first option goes back to rest); from rest, address pending, then copy
+            // (those that exist), then done, where it stops.
             if s.slide > 0 { s.slide -= 1 } else if s.slideTarget != nil || s.actsOnMarked { s.slide = max(-ctx.leftSteps, s.slide - 1) }
         case .escape:
             // A slide first, then the marks, then the panel.
@@ -440,8 +441,8 @@ enum KeyReducer {
     }
 
     /// A pointer drag or trackpad swipe let go with the card at slide position `slide` (see `SlideAxis`):
-    /// a snooze step confirms that snooze, done pending marks done, address pending opens the picker, copy pending copies,
-    /// rest does nothing.
+    /// a snooze step confirms that snooze, address pending opens the picker, copy pending copies, done pending (or
+    /// anywhere past the last step) marks done, rest does nothing.
     /// The same path as Enter.
     static func release(_ state: UIState, at slide: Int, _ ctx: NavContext) -> (UIState, Effect?) {
         var s = normalized(state, ctx)

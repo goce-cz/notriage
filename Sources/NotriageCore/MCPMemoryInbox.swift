@@ -37,7 +37,7 @@ public actor MCPMemoryInbox: MCPInbox {
         for t in Tab.allCases where tab == nil || tab == t {
             for e in v.triaged[t] ?? [] {
                 switch v.status(e) {
-                case .visible: out.append(MCPInboxEntry(e, sentToAgent: v.states[e.key]?.sentToAgent))
+                case .visible: out.append(MCPInboxEntry(e, sentToAgent: v.states[e.key]?.sentToAgent, backFromSnooze: v.backFromSnooze(e)))
                 case .snoozed(let until) where includeSnoozed:
                     out.append(MCPInboxEntry(e, snoozedUntil: until, sentToAgent: v.states[e.key]?.sentToAgent))
                 default: break
@@ -53,7 +53,7 @@ public actor MCPMemoryInbox: MCPInbox {
         let s = v.states[key]
         let status = v.status(e)
         return MCPInboxEntryDetail(entry: MCPInboxEntry(e, snoozedUntil: { if case .snoozed(let u) = status { return u }; return nil }(),
-                                                        sentToAgent: s?.sentToAgent),
+                                                        sentToAgent: s?.sentToAgent, backFromSnooze: status == .visible && v.backFromSnooze(e)),
                                    status: status, doneAt: s?.doneAt, viewer: snapshot.viewer, timeline: timelines[key])
     }
 
@@ -156,6 +156,12 @@ struct InboxView {
         }
         if let until = s?.snoozedUntil, until > now { return .snoozed(until: until) }
         return .visible
+    }
+
+    /// The entry came back from a snooze that ran out (see `backFromSnooze`).
+    func backFromSnooze(_ entry: Entry) -> Bool {
+        NotriageCore.backFromSnooze(entry, state: states[entry.key], snapshot: snapshot, now: now, settings: settings,
+                                    timeline: timelines[entry.key]) != nil
     }
 }
 

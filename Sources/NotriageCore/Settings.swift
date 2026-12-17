@@ -301,7 +301,7 @@ extension Settings {
     public struct Agents: Codable, Equatable, Sendable {
         public static let defaultPrompt = "Triage the following notification(s) and suggest actions"
 
-        /// The Address step exists on the slide axis (one step left of Done).
+        /// The Address and Copy steps exist on the slide axis (the first steps left, before Done at the far end).
         public var addressEnabled = true
         public var claudeEnabled = true
         public var codexEnabled = true

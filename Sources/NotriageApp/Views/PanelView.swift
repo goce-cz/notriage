@@ -8,6 +8,8 @@ struct PanelView: View {
     /// false for offscreen rendering, where the list is drawn at full height without a ScrollView.
     var scrolls = true
     var maxHeight: CGFloat = 640
+    /// The panel's width (offscreen renders try narrower ones).
+    var width: CGFloat = Metrics.panelWidth
     /// Reports the panel's natural height so the window can fit it.
     var onHeightChange: (CGFloat) -> Void = { _ in }
 
@@ -33,7 +35,7 @@ struct PanelView: View {
             .frame(minHeight: model.picker == nil ? nil : Self.pickerHeight, alignment: .top)
             BottomBar(model: model)
         }
-        .frame(width: Metrics.panelWidth)
+        .frame(width: width)
         .background(p.bg)
         .clipShape(RoundedRectangle(cornerRadius: Metrics.panelRadius))
         .overlay(RoundedRectangle(cornerRadius: Metrics.panelRadius).strokeBorder(p.line, lineWidth: 1))
@@ -126,6 +128,7 @@ struct PanelEntrySlot: View {
         EntrySlot(entry: entry, timeline: model.timeline(for: entry), format: format,
                   isSelected: model.ui.card == key, isMarked: !aside && model.isMarked(key), slide: model.slide(of: key), offset: model.cardOffset(key),
                   isDragging: model.isDragging(key), optionLabels: model.optionLabels, leftSteps: model.leftActions, aiNote: setAside, agentMark: model.agentMark(key),
+                  snoozeReturn: model.snoozeReturn(key),
                   onToggleEarlier: { select(key, aside); model.handle(.space) },
                   onPickSlide: { model.pickSlide($0) },
                   onTap: { clicks in
@@ -289,9 +292,10 @@ struct BottomBar: View {
         let marks = model.markedInPlay
         let all = ui.focus == .setAsideHeader ? " all" : (marks > 0 ? " \(marks)" : "")
         let step = model.pendingLeftStep
-        // The next step further left, when there is one: "← Address", "← Copy".
+        // The next step further left, when there is one: "← Copy", "← Done" (Done is the far end).
         let further = SlideAxis.leftStep(at: ui.slide - 1, model.leftActions).map { $0 == .address ? "Address" : ($0 == .copy ? "Copy" : "Done") }
         if step == .copy {
+            if let further { hint("←", further, .left) }
             hint("→", "Back", .right)
             hint("↵", "Copy\(all) for agent", .enter)
         } else if step == .address {

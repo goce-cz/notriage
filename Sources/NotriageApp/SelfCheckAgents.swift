@@ -28,47 +28,56 @@ extension SelfCheck {
                              collapsible: [], startHere: [], setAside: ["x", "y"], addressAvailable: true)
         var s = KeyReducer.normalized(UIState(), ctx)
         var e: Effect?
-        (s, e) = KeyReducer.reduce(s, .left, ctx); check(s.isDonePending && e == nil, "address: left once is done pending")
-        (s, e) = KeyReducer.reduce(s, .left, ctx); check(s.leftStep(ctx) == .address && s.slide == -2 && e == nil, "address: left twice is address pending")
-        (s, _) = KeyReducer.reduce(s, .left, ctx); check(s.slide == -2, "address: left stops at address")
-        (s, _) = KeyReducer.reduce(s, .right, ctx); check(s.isDonePending, "address: right from address is done pending")
-        (s, _) = KeyReducer.reduce(s, .right, ctx); check(s.slide == 0, "address: right from done is rest")
-        (s, _) = KeyReducer.reduce(s, .left, ctx); (s, _) = KeyReducer.reduce(s, .left, ctx)
+        check(ctx.leftActions == [.address, .done], "address: the axis is address, then done")
+        (s, e) = KeyReducer.reduce(s, .left, ctx); check(s.leftStep(ctx) == .address && s.slide == -1 && e == nil, "address: left once is address pending")
+        (s, e) = KeyReducer.reduce(s, .left, ctx); check(s.isDonePending(ctx) && s.slide == -2 && e == nil, "address: left twice is done pending")
+        (s, _) = KeyReducer.reduce(s, .left, ctx); check(s.slide == -2 && s.isDonePending(ctx), "address: left stops at done")
+        (s, _) = KeyReducer.reduce(s, .right, ctx); check(s.leftStep(ctx) == .address, "address: right from done is address pending")
+        (s, _) = KeyReducer.reduce(s, .right, ctx); check(s.slide == 0, "address: right from address is rest")
+        (s, _) = KeyReducer.reduce(s, .left, ctx)
         (s, e) = KeyReducer.reduce(s, .escape, ctx); check(s.slide == 0 && e == nil, "address: esc cancels")
-        (s, _) = KeyReducer.reduce(s, .left, ctx); (s, _) = KeyReducer.reduce(s, .left, ctx)
+        (s, _) = KeyReducer.reduce(s, .left, ctx)
         (s, e) = KeyReducer.reduce(s, .enter, ctx)
         check(e == .address(["a"]) && s.selected == "a" && s.slide == 0, "address: enter hands the entry off, it stays selected")
-        (s, _) = KeyReducer.reduce(s, .left, ctx); (s, _) = KeyReducer.reduce(s, .left, ctx)
+        (s, _) = KeyReducer.reduce(s, .left, ctx)
         (s, e) = KeyReducer.reduce(s, .delete, ctx); check(e == .done("a"), "address: backspace still marks done")
-        // release (drag) at the address step, and clamping when address is not there
+        (s, _) = KeyReducer.reduce(s, .left, ctx); (s, _) = KeyReducer.reduce(s, .left, ctx)
+        (s, e) = KeyReducer.reduce(s, .enter, ctx); check(e == .done("b"), "address: enter at the far end marks done")
+        // release (drag) at the address step, past it, and clamping when address is not there
         var r = KeyReducer.normalized(UIState(), ctx)
-        (r, e) = KeyReducer.release(r, at: -2, ctx); check(e == .address(["a"]) && r.slide == 0, "address: drag released at address")
+        (r, e) = KeyReducer.release(r, at: -1, ctx); check(e == .address(["a"]) && r.slide == 0, "address: drag released at address")
+        (r, e) = KeyReducer.release(KeyReducer.normalized(UIState(), ctx), at: -9, ctx); check(e == .done("a"), "address: a release far past address is done")
         let off = NavContext(entries: ctx.entries, optionCount: 3, collapsible: [], startHere: [], setAside: ["x", "y"])
+        check(off.leftActions == [.done], "address off: the axis is done alone")
         var d = KeyReducer.normalized(UIState(), off)
         (d, _) = KeyReducer.reduce(d, .left, off); (d, _) = KeyReducer.reduce(d, .left, off)
-        check(d.slide == -1, "address off: left twice stays at done, as before")
+        check(d.slide == -1 && d.isDonePending(off), "address off: left twice stays at done, as before")
         (d, e) = KeyReducer.release(KeyReducer.normalized(UIState(), off), at: -2, off)
         check(e == .done("a"), "address off: a release past done is done")
         // set-aside row and cards
         var h = KeyReducer.normalized(UIState(), ctx); h.focus = .setAsideHeader
-        (h, _) = KeyReducer.reduce(h, .left, ctx); (h, _) = KeyReducer.reduce(h, .left, ctx)
+        (h, _) = KeyReducer.reduce(h, .left, ctx)
         check(h.leftStep(ctx) == .address && h.focus == .setAsideHeader, "address: the set-aside row slides to address")
         (h, e) = KeyReducer.reduce(h, .enter, ctx)
         check(e == .address(["x", "y"]) && h.focus == .setAsideHeader && h.slide == 0, "address: the set-aside row hands off every set-aside entry at once")
+        var hd = h
+        (hd, _) = KeyReducer.reduce(hd, .left, ctx); (hd, _) = KeyReducer.reduce(hd, .left, ctx)
+        (hd, e) = KeyReducer.reduce(hd, .enter, ctx); check(e == .doneSetAside(["x", "y"]), "address: the set-aside row at the far end: all done")
         var c = KeyReducer.normalized(UIState(), ctx); c.setAsideOpen = true; c.focus = .setAside("y")
-        (c, _) = KeyReducer.reduce(c, .left, ctx); (c, _) = KeyReducer.reduce(c, .left, ctx)
+        (c, _) = KeyReducer.reduce(c, .left, ctx)
         (c, e) = KeyReducer.reduce(c, .enter, ctx)
         check(e == .address(["y"]) && c.focus == .setAside("y"), "address: a set-aside card hands off itself and keeps the focus")
     }
 
     private static func addressAxis() {
-        let a = SlideAxis.offset(forSlide: -2), d = SlideAxis.offset(forSlide: -1)
-        check(a < d && a == -2 * SlideAxis.step - SlideAxis.lead, "address axis: one step beyond done")
-        check(SlideAxis.slide(forOffset: a, optionCount: 3, leftSteps: 2) == -2, "address axis: at its offset, address")
-        check(SlideAxis.slide(forOffset: a + 1, optionCount: 3, leftSteps: 2) == -1, "address axis: just short of it, done")
-        check(SlideAxis.slide(forOffset: a - 200, optionCount: 3, leftSteps: 1) == -1, "address axis: without address, done at most")
-        check(SlideAxis.visualOffset(forOffset: a, optionCount: 3, leftSteps: 2) == a, "address axis: 1:1 down to address")
-        check(SlideAxis.visualOffset(forOffset: a, optionCount: 3, leftSteps: 1) > a, "address axis: resistance past done without address")
+        let a = SlideAxis.offset(forSlide: -1), d = SlideAxis.offset(forSlide: -2)
+        check(d < a && d == -2 * SlideAxis.step - SlideAxis.lead, "address axis: done one step beyond address")
+        check(SlideAxis.slide(forOffset: d, optionCount: 3, leftSteps: 2) == -2, "address axis: at done's offset, done")
+        check(SlideAxis.slide(forOffset: d + 1, optionCount: 3, leftSteps: 2) == -1, "address axis: just short of it, address")
+        check(SlideAxis.slide(forOffset: d - 200, optionCount: 3, leftSteps: 2) == -2, "address axis: far past done, still done")
+        check(SlideAxis.slide(forOffset: d - 200, optionCount: 3, leftSteps: 1) == -1, "address axis: without address, done at most")
+        check(SlideAxis.visualOffset(forOffset: d, optionCount: 3, leftSteps: 2) == d, "address axis: 1:1 down to done")
+        check(SlideAxis.visualOffset(forOffset: d, optionCount: 3, leftSteps: 1) > d, "address axis: resistance past done without address")
     }
 
     /// A demo model with AI off (no set-aside), fake threads, a recording launcher and pasteboard. Threads resume in the
@@ -93,9 +102,9 @@ extension SelfCheck {
     private static func addressModel() {
         let (m, launcher, closed) = agentModel()
         let first = "acme/web#1482"
-        check(m.addressAvailable && m.leftActions == [.done, .address, .copy] && m.navContext.addressAvailable, "model: address available with providers")
-        m.handle(.left); m.handle(.left)
-        check(m.pendingLeftStep == .address && m.cardOffset(first) == SlideAxis.offset(forSlide: -2), "model: card two steps left")
+        check(m.addressAvailable && m.leftActions == [.address, .copy, .done] && m.navContext.addressAvailable, "model: address available with providers")
+        m.handle(.left)
+        check(m.pendingLeftStep == .address && m.cardOffset(first) == SlideAxis.offset(forSlide: -1), "model: card one step left")
         m.handle(.enter)
         guard let p = m.picker else { check(false, "model: enter opens the picker"); return }
         check(m.ui.slide == 0 && m.ui.selected == first && p.keys == [first], "model: picker for the entry, card at rest")
@@ -131,7 +140,7 @@ extension SelfCheck {
         // pick an existing thread with Enter
         m.panelDidOpen()
         m.select(first)
-        m.handle(.left); m.handle(.left); m.handle(.enter)
+        m.handle(.left); m.handle(.enter)
         m.handle(.down); m.handle(.down)
         m.handle(.enter)
         let req = launcher.launched.first
@@ -169,17 +178,19 @@ extension SelfCheck {
         f.openPicker([first]); f.handle(.down); f.handle(.down); f.handle(.enter)
         check(f.picker == nil && fclosed() == 0 && f.agentMark(first) == nil && f.toast?.text.hasPrefix("Could not start") == true,
               "hand-off failed: a toast, nothing marked")
-        // a drag past done reaches address and opens the picker
+        // a short drag left reaches address and opens the picker
         let (g, _, _) = agentModel()
-        g.dragBegan(first); g.dragChanged(first, translation: -60)
-        check(g.ui.slide == -2, "drag: past done is address pending")
-        g.dragEnded(first, translation: -60)
+        g.dragBegan(first); g.dragChanged(first, translation: -40)
+        check(g.ui.slide == -1 && g.pendingLeftStep == .address, "drag: one step left is address pending")
+        g.dragEnded(first, translation: -40)
         check(g.picker?.keys == [first], "drag: release at address opens the picker")
         g.closePicker()
-        g.dragBegan(first); g.dragChanged(first, translation: -40)
-        check(g.ui.slide == -1, "drag: between done and address is done pending")
-        g.dragEnded(first, translation: -40)
-        check(g.picker == nil && g.states[first]?.doneAt == DemoData.now, "drag: release at done still marks done")
+        g.dragBegan(first); g.dragChanged(first, translation: -60)
+        check(g.ui.slide == -2 && g.pendingLeftStep == .copy, "drag: between copy and done is copy pending")
+        g.dragChanged(first, translation: -300)
+        check(g.pendingLeftStep == .done, "drag: on past copy is done pending")
+        g.dragEnded(first, translation: -300)
+        check(g.picker == nil && g.states[first]?.doneAt == DemoData.now, "drag: a long drag left marks done")
     }
 
     private static func addressNewThread() {
@@ -214,8 +225,8 @@ extension SelfCheck {
         let keys = m.setAside.map(\.key)
         guard keys.count > 1 else { check(false, "set-aside: demo has set-aside entries"); return }
         m.ui.focus = .setAsideHeader
-        m.handle(.left); m.handle(.left)
-        check(m.pendingLeftStep == .address && m.cardOffset(UIState.setAsideHeaderKey) == SlideAxis.offset(forSlide: -2), "set-aside row: address pending")
+        m.handle(.left)
+        check(m.pendingLeftStep == .address && m.cardOffset(UIState.setAsideHeaderKey) == SlideAxis.offset(forSlide: -1), "set-aside row: address pending")
         m.handle(.enter)
         check(m.picker?.keys == keys && m.picker?.subject == PanelModel.updates(keys.count), "set-aside row: one picker for every set-aside entry")
         m.handle(.down); m.handle(.down); m.handle(.down)
@@ -246,7 +257,7 @@ extension SelfCheck {
         check(d.agentProviders == [.claude], "providers: one not installed is not offered")
         // switching Address off while it is pending puts the card back
         let (e, _, _) = agentModel()
-        e.handle(.left); e.handle(.left)
+        e.handle(.left)
         e.editSettings { $0.agents.addressEnabled = false }
         check(e.ui.slide == 0 && !e.addressAvailable, "settings: Address off while pending, back to rest")
         e.editSettings { $0.agents.addressEnabled = true }
@@ -358,52 +369,68 @@ extension SelfCheck {
         let entries: [TriageTab: [String]] = [.direct: ["a", "b"], .team: [], .mine: [], .assigned: [], .mention: []]
         let ctx = NavContext(entries: entries, optionCount: 3, collapsible: [], startHere: [], setAside: ["x", "y"],
                              addressAvailable: true, copyAvailable: true)
-        check(ctx.leftActions == [.done, .address, .copy], "copy: the axis is done, address, copy")
+        check(ctx.leftActions == [.address, .copy, .done], "copy: the axis is address, copy, done")
         var s = KeyReducer.normalized(UIState(), ctx)
         var e: Effect?
-        (s, _) = KeyReducer.reduce(s, .left, ctx); (s, _) = KeyReducer.reduce(s, .left, ctx)
+        (s, _) = KeyReducer.reduce(s, .left, ctx)
         (s, e) = KeyReducer.reduce(s, .left, ctx)
-        check(s.slide == -3 && s.leftStep(ctx) == .copy && e == nil, "copy: a third left is copy pending")
-        (s, _) = KeyReducer.reduce(s, .left, ctx); check(s.slide == -3, "copy: left stops at copy")
-        (s, _) = KeyReducer.reduce(s, .right, ctx); check(s.leftStep(ctx) == .address, "copy: right goes back to address")
-        (s, _) = KeyReducer.reduce(s, .left, ctx); check(s.leftStep(ctx) == .copy, "copy: and left again to copy")
+        check(s.slide == -2 && s.leftStep(ctx) == .copy && e == nil, "copy: a second left is copy pending")
+        (s, e) = KeyReducer.reduce(s, .left, ctx)
+        check(s.slide == -3 && s.leftStep(ctx) == .done && e == nil, "copy: a third left is done pending")
+        (s, _) = KeyReducer.reduce(s, .left, ctx); check(s.slide == -3 && s.leftStep(ctx) == .done, "copy: left stops at done")
+        (s, _) = KeyReducer.reduce(s, .right, ctx); check(s.leftStep(ctx) == .copy, "copy: right goes back to copy")
+        (s, _) = KeyReducer.reduce(s, .left, ctx); check(s.leftStep(ctx) == .done, "copy: and left again to done")
         (s, _) = KeyReducer.reduce(s, .right, ctx); (s, _) = KeyReducer.reduce(s, .right, ctx)
-        check(s.leftStep(ctx) == .done, "copy: right twice is done pending")
+        check(s.leftStep(ctx) == .address, "copy: right twice is address pending")
         (s, _) = KeyReducer.reduce(s, .right, ctx); check(s.slide == 0, "copy: right three times is rest")
-        for _ in 0..<3 { (s, _) = KeyReducer.reduce(s, .left, ctx) }
+        for _ in 0..<2 { (s, _) = KeyReducer.reduce(s, .left, ctx) }
         (s, e) = KeyReducer.reduce(s, .enter, ctx)
         check(e == .copy(["a"]) && s.selected == "a" && s.slide == 0, "copy: enter copies, the entry stays selected, card at rest")
-        (s, e) = KeyReducer.reduce(s, .left, ctx); (s, e) = KeyReducer.reduce(s, .left, ctx)
+        (s, e) = KeyReducer.reduce(s, .left, ctx)
         (s, e) = KeyReducer.reduce(s, .enter, ctx)
-        check(e == .address(["a"]), "copy: address is still one step past done")
+        check(e == .address(["a"]), "copy: address is the first step left")
+        for _ in 0..<3 { (s, _) = KeyReducer.reduce(s, .left, ctx) }
+        (s, e) = KeyReducer.reduce(s, .enter, ctx)
+        check(e == .done("a") && s.selected == "b", "copy: left three times, enter: done, the selection moves on")
         var r = KeyReducer.normalized(UIState(), ctx)
-        (r, e) = KeyReducer.release(r, at: -3, ctx); check(e == .copy(["a"]) && r.slide == 0, "copy: drag released at copy")
-        (r, e) = KeyReducer.release(KeyReducer.normalized(UIState(), ctx), at: -9, ctx); check(e == .copy(["a"]), "copy: a release past copy is copy")
-        // no provider: copy right after done
+        (r, e) = KeyReducer.release(r, at: -2, ctx); check(e == .copy(["a"]) && r.slide == 0, "copy: drag released at copy")
+        (r, e) = KeyReducer.release(KeyReducer.normalized(UIState(), ctx), at: -3, ctx); check(e == .done("a"), "copy: a release one step past copy is done")
+        (r, e) = KeyReducer.release(KeyReducer.normalized(UIState(), ctx), at: -9, ctx); check(e == .done("a"), "copy: a release far past copy is done")
+        // no provider: copy first, then done
         let bare = NavContext(entries: entries, optionCount: 3, collapsible: [], startHere: [], setAside: ["x", "y"],
                               addressAvailable: false, copyAvailable: true)
-        check(bare.leftActions == [.done, .copy], "copy without providers: done, copy")
+        check(bare.leftActions == [.copy, .done], "copy without providers: copy, done")
         var b = KeyReducer.normalized(UIState(), bare)
-        for _ in 0..<3 { (b, _) = KeyReducer.reduce(b, .left, bare) }
-        check(b.slide == -2 && b.leftStep(bare) == .copy, "copy without providers: second left is copy, and it stops there")
+        (b, _) = KeyReducer.reduce(b, .left, bare)
+        check(b.slide == -1 && b.leftStep(bare) == .copy, "copy without providers: first left is copy")
         (b, e) = KeyReducer.reduce(b, .enter, bare); check(e == .copy(["a"]), "copy without providers: enter copies")
+        for _ in 0..<3 { (b, _) = KeyReducer.reduce(b, .left, bare) }
+        check(b.slide == -2 && b.isDonePending(bare), "copy without providers: second left is done, and it stops there")
+        (b, e) = KeyReducer.reduce(b, .enter, bare); check(e == .done("a"), "copy without providers: enter at the far end marks done")
+        (b, e) = KeyReducer.release(KeyReducer.normalized(UIState(), bare), at: -7, bare); check(e == .done("a"), "copy without providers: a release far left is done")
         // set-aside row and a set-aside card
         var h = KeyReducer.normalized(UIState(), ctx); h.focus = .setAsideHeader
-        for _ in 0..<3 { (h, _) = KeyReducer.reduce(h, .left, ctx) }
+        for _ in 0..<2 { (h, _) = KeyReducer.reduce(h, .left, ctx) }
         (h, e) = KeyReducer.reduce(h, .enter, ctx)
         check(e == .copy(["x", "y"]) && h.focus == .setAsideHeader && h.slide == 0, "copy: the set-aside row copies every set-aside entry")
+        (h, e) = KeyReducer.release(h, at: -9, ctx); check(e == .doneSetAside(["x", "y"]), "copy: the set-aside row released far left: all done")
         var c = KeyReducer.normalized(UIState(), ctx); c.setAsideOpen = true; c.focus = .setAside("y")
-        for _ in 0..<3 { (c, _) = KeyReducer.reduce(c, .left, ctx) }
+        for _ in 0..<2 { (c, _) = KeyReducer.reduce(c, .left, ctx) }
         (c, e) = KeyReducer.reduce(c, .enter, ctx)
         check(e == .copy(["y"]) && c.focus == .setAside("y"), "copy: a set-aside card copies itself and keeps the focus")
         // axis
-        let o3 = SlideAxis.offset(forSlide: -3)
-        check(SlideAxis.slide(forOffset: o3, optionCount: 3, leftSteps: 3) == -3, "copy axis: at its offset, copy")
-        check(SlideAxis.slide(forOffset: o3 + 1, optionCount: 3, leftSteps: 3) == -2, "copy axis: just short of it, address")
-        check(SlideAxis.slide(forOffset: o3 - 500, optionCount: 3, leftSteps: 3) == -3, "copy axis: never past the last step")
-        check(SlideAxis.visualOffset(forOffset: o3, optionCount: 3, leftSteps: 3) == o3, "copy axis: 1:1 down to copy")
-        check(SlideAxis.leftStep(at: -2, [.done, .copy]) == .copy && SlideAxis.leftStep(at: -3, [.done, .copy]) == nil
-              && SlideAxis.slide(of: .address, [.done, .copy]) == nil, "copy axis: steps by position")
+        let o2 = SlideAxis.offset(forSlide: -2), o3 = SlideAxis.offset(forSlide: -3)
+        check(SlideAxis.slide(forOffset: o2, optionCount: 3, leftSteps: 3) == -2, "copy axis: at its offset, copy")
+        check(SlideAxis.slide(forOffset: o2 + 1, optionCount: 3, leftSteps: 3) == -1, "copy axis: just short of it, address")
+        check(SlideAxis.slide(forOffset: o3, optionCount: 3, leftSteps: 3) == -3, "copy axis: one step past copy, done")
+        check(SlideAxis.slide(forOffset: o3 - 500, optionCount: 3, leftSteps: 3) == -3, "copy axis: never past the last step, done")
+        check(SlideAxis.visualOffset(forOffset: o3, optionCount: 3, leftSteps: 3) == o3, "copy axis: 1:1 down to done")
+        check(SlideAxis.leftStep(at: -1, [.copy, .done]) == .copy && SlideAxis.leftStep(at: -2, [.copy, .done]) == .done
+              && SlideAxis.leftStep(at: -3, [.copy, .done]) == nil
+              && SlideAxis.slide(of: .address, [.copy, .done]) == nil, "copy axis: steps by position")
+        check(LeftStep.available(address: true, copy: true) == [.address, .copy, .done]
+              && LeftStep.available(address: false, copy: true) == [.copy, .done]
+              && LeftStep.available(address: false, copy: false) == [.done], "left steps: done is always the far end")
     }
 
     /// The message a hand-off of `keys` would send, built here from the data (not through the model).
@@ -418,8 +445,8 @@ extension SelfCheck {
         let pb = RecordingPasteboard()
         let (m, launcher, closed) = agentModel(pasteboard: pb)
         let before = m.states[first]
-        m.handle(.left); m.handle(.left); m.handle(.left)
-        check(m.pendingLeftStep == .copy && m.cardOffset(first) == SlideAxis.offset(forSlide: -3), "copy model: card three steps left")
+        m.handle(.left); m.handle(.left)
+        check(m.pendingLeftStep == .copy && m.cardOffset(first) == SlideAxis.offset(forSlide: -2), "copy model: card two steps left")
         m.handle(.enter)
         check(pb.strings.count == 1 && pb.last == expectedMessage(m, [first]), "copy model: the pasteboard holds the hand-off message")
         check(pb.last?.contains("Migrate checkout form") == true && pb.last?.hasPrefix(Settings.Agents.defaultPrompt) == true,
@@ -430,23 +457,28 @@ extension SelfCheck {
               "copy model: nothing marked, the entry stays")
         check(launcher.launched.isEmpty, "copy model: nothing launched")
         // a click on the label, and a drag released there
-        m.pickSlide(-3)
+        m.pickSlide(-2)
         check(pb.strings.count == 2 && m.ui.slide == 0, "copy model: a click on the label copies")
-        m.dragBegan(first); m.dragChanged(first, translation: SlideAxis.offset(forSlide: -3) - 2)
-        check(m.ui.slide == -3, "copy model: a drag reaches copy")
-        m.dragEnded(first, translation: SlideAxis.offset(forSlide: -3) - 2)
+        m.dragBegan(first); m.dragChanged(first, translation: SlideAxis.offset(forSlide: -2) - 2)
+        check(m.ui.slide == -2, "copy model: a drag reaches copy")
+        m.dragEnded(first, translation: SlideAxis.offset(forSlide: -2) - 2)
         check(pb.strings.count == 3 && m.ui.slide == 0 && m.states[first] == before, "copy model: release at copy copies")
         check(PanelModel.copyToast(count: 1) == "Copied for agent" && PanelModel.copyToast(count: 5) == "Copied 5 updates for agent",
               "copy toast texts")
-        // no agent CLI installed: copy right after done, no address
+        // no agent CLI installed: copy first, then done, no address
         let pb2 = RecordingPasteboard()
         let (n, _, _) = agentModel(installed: [], pasteboard: pb2)
-        check(!n.addressAvailable && n.copyAvailable && n.leftActions == [.done, .copy], "copy without providers: done then copy")
-        n.handle(.left); n.handle(.left)
-        check(n.pendingLeftStep == .copy && n.cardOffset(first) == SlideAxis.offset(forSlide: -2), "copy without providers: at -2")
+        check(!n.addressAvailable && n.copyAvailable && n.leftActions == [.copy, .done], "copy without providers: copy then done")
+        n.handle(.left)
+        check(n.pendingLeftStep == .copy && n.cardOffset(first) == SlideAxis.offset(forSlide: -1), "copy without providers: at -1")
         n.handle(.enter)
         check(pb2.last == expectedMessage(n, [first]) && n.picker == nil && n.toast?.text == "Copied for agent",
               "copy without providers: copies")
+        n.handle(.left); n.handle(.left); n.handle(.left)
+        check(n.pendingLeftStep == .done && n.ui.slide == -2, "copy without providers: done at -2, where it stops")
+        n.handle(.escape)
+        n.dragBegan(first); n.dragChanged(first, translation: -500); n.dragEnded(first, translation: -500)
+        check(n.states[first]?.doneAt == DemoData.now && pb2.strings.count == 1, "copy without providers: a long drag left marks done, copies nothing")
         // Address off: as before the feature
         var off = DemoData.aiSettings
         off.agents.addressEnabled = false
@@ -454,12 +486,16 @@ extension SelfCheck {
         let (o, _, _) = agentModel(off, pasteboard: pb3)
         check(o.leftActions == [.done] && !o.copyAvailable, "Address off: no copy step")
         o.handle(.left); o.handle(.left); o.handle(.left)
-        check(o.ui.slide == -1, "Address off: left stays at done")
+        check(o.ui.slide == -1 && o.pendingLeftStep == .done, "Address off: left stays at done")
+        o.handle(.escape)
+        o.dragBegan(first); o.dragChanged(first, translation: -500); o.dragEnded(first, translation: -500)
+        check(o.states[first]?.doneAt == DemoData.now, "Address off: a long drag left marks done")
+        o.handle(.undo)
         o.copyForAgent([first])
         check(pb3.strings.isEmpty, "Address off: nothing copied")
         // switching Address off while at copy puts the card back
         let (q, _, _) = agentModel()
-        q.handle(.left); q.handle(.left); q.handle(.left)
+        q.handle(.left); q.handle(.left)
         q.editSettings { $0.agents.addressEnabled = false }
         check(q.ui.slide == 0, "settings: Address off while copy pending, back to rest")
     }
@@ -478,8 +514,8 @@ extension SelfCheck {
         guard keys.count > 1 else { check(false, "copy set-aside: demo has set-aside entries"); return }
         let statesBefore = m.states
         m.ui.focus = .setAsideHeader
-        m.handle(.left); m.handle(.left); m.handle(.left)
-        check(m.pendingLeftStep == .copy && m.cardOffset(UIState.setAsideHeaderKey) == SlideAxis.offset(forSlide: -3), "copy set-aside: row at copy")
+        m.handle(.left); m.handle(.left)
+        check(m.pendingLeftStep == .copy && m.cardOffset(UIState.setAsideHeaderKey) == SlideAxis.offset(forSlide: -2), "copy set-aside: row at copy")
         m.handle(.enter)
         check(pb.last == expectedMessage(m, keys) && pb.last?.contains("ENTRY 1 of \(keys.count)") == true, "copy set-aside: one text with every entry")
         check(m.toast?.text == "Copied \(keys.count) updates for agent", "copy set-aside: toast with the count")

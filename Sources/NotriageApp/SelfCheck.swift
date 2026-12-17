@@ -33,6 +33,7 @@ enum SelfCheck {
         agentChecks()
         mcpChecks()
         marksChecks()
+        snoozeReturnChecks()
         print(failures == 0 ? "selfcheck: all \(checks) passed" : "selfcheck: \(failures) failed")
         return failures == 0
     }
@@ -106,7 +107,7 @@ enum SelfCheck {
         let ctx = NavContext(entries: [.direct: ["a", "b"], .team: ["c"], .mine: [], .assigned: [], .mention: ["m"]], optionCount: 3, collapsible: [])
         var s = UIState(tab: .direct, selected: "a")
         var e: Effect?
-        (s, e) = KeyReducer.reduce(s, .left, ctx); check(s.slide == -1 && s.isDonePending && s.snoozeStep == 0 && e == nil, "left at rest: done pending")
+        (s, e) = KeyReducer.reduce(s, .left, ctx); check(s.slide == -1 && s.isDonePending(ctx) && s.snoozeStep == 0 && e == nil, "left at rest: done pending")
         (s, _) = KeyReducer.reduce(s, .left, ctx); check(s.slide == -1, "left stays at done")
         (s, _) = KeyReducer.reduce(s, .right, ctx); check(s.slide == 0, "right from done: back to rest")
         (s, _) = KeyReducer.reduce(s, .right, ctx); check(s.slide == 1, "right again: first option")
@@ -186,6 +187,11 @@ enum SelfCheck {
         check(c.feed(phase: .cancelled, momentum: false, dx: 0, dy: 0, canStart: false) == .cancel, "a cancelled swipe cancels")
     }
 
+    /// Left until done, the last step (whatever steps the model has).
+    static func leftToDone(_ m: PanelModel) {
+        for _ in 0..<m.leftSteps { m.handle(.left) }
+    }
+
     /// The model's side: done pending by key, drags, double click.
     private static func gestureModel() {
         let m = DemoData.makeModel()
@@ -198,17 +204,24 @@ enum SelfCheck {
         let first = "acme/web#1482", second = "acme/api#902"
         let start = m.states
 
-        // Left, Enter: marked done with toast and undo
+        // Left to the far end (Address, Copy, Done), Enter: marked done with toast and undo
+        check(m.leftActions == [.address, .copy, .done], "demo axis: address, copy, done")
         m.handle(.left)
-        check(m.ui.isDonePending && !m.showsTabDoneHint && m.cardOffset(first) == SlideAxis.offset(forSlide: -1), "left: done pending, card nudged left")
+        check(m.pendingLeftStep == .address && m.cardOffset(first) == SlideAxis.offset(forSlide: -1), "left once: address pending")
+        m.handle(.left)
+        check(m.pendingLeftStep == .copy && m.cardOffset(first) == SlideAxis.offset(forSlide: -2), "left twice: copy pending")
+        m.handle(.left)
+        check((m.pendingLeftStep == .done) && !m.showsTabDoneHint && m.cardOffset(first) == SlideAxis.offset(forSlide: -3), "left three times: done pending, card at the far end")
+        m.handle(.left)
+        check(m.pendingLeftStep == .done && m.ui.slide == -3, "a fourth left stays at done")
         m.handle(.enter)
         check(m.states[first]?.doneAt == DemoData.now && m.entries(.direct).count == 1, "enter at done writes doneAt and hides")
         check(m.toast?.text == "Marked done" && m.toast?.canUndo == true && m.ui.selected == second, "done toast offers undo")
         m.handle(.undo)
         check(same(m.states, start) && m.ui.selected == first, "undo restores")
-        m.handle(.left); m.handle(.escape)
+        leftToDone(m); m.handle(.escape)
         check(m.ui.slide == 0 && closed == 0, "esc at done pending does not close")
-        m.handle(.left); m.select(second)
+        leftToDone(m); m.select(second)
         check(m.ui.slide == 0 && m.ui.selected == second, "clicking another entry cancels done pending")
         m.select(first)
 
@@ -226,12 +239,26 @@ enum SelfCheck {
         m.handle(.undo)
         check(same(m.states, start), "undo drag snooze")
 
-        // drag left past the done step: done
-        m.dragBegan(first); m.dragChanged(first, translation: -45)
-        check(m.ui.slide == -1, "drag left: done pending")
-        m.dragEnded(first, translation: -45)
+        // drag left to the done step (the far end): done
+        let doneAt = SlideAxis.offset(forSlide: -3)
+        m.dragBegan(first); m.dragChanged(first, translation: doneAt)
+        check(m.ui.slide == -3 && m.pendingLeftStep == .done, "drag left to the far end: done pending")
+        m.dragEnded(first, translation: doneAt)
         check(m.states[first]?.doneAt == DemoData.now && m.toast?.canUndo == true, "release at done marks done")
         m.handle(.undo)
+        // a careless far-left drag: done, however far it goes
+        m.dragBegan(first); m.dragChanged(first, translation: -900)
+        check(m.pendingLeftStep == .done && m.cardOffset(first) > doneAt - SlideAxis.step, "far-left drag: done pending, card resisted")
+        m.dragEnded(first, translation: -900)
+        check(m.states[first]?.doneAt == DemoData.now, "far-left drag released: done")
+        m.handle(.undo)
+        // overshooting Copy by a little: done, not copy
+        m.dragBegan(first); m.dragChanged(first, translation: SlideAxis.offset(forSlide: -2) - SlideAxis.step - 3)
+        check(m.pendingLeftStep == .done, "overshoot past copy: done pending")
+        m.dragEnded(first, translation: SlideAxis.offset(forSlide: -2) - SlideAxis.step - 3)
+        check(m.states[first]?.doneAt == DemoData.now, "overshoot past copy released: done")
+        m.handle(.undo)
+        check(same(m.states, start), "undo the drags")
 
         // a short drag: nothing
         m.dragBegan(first); m.dragChanged(first, translation: 20)
@@ -256,14 +283,14 @@ enum SelfCheck {
         m.handle(.right)
         m.dragBegan(first); m.dragChanged(first, translation: 24)
         check(m.ui.slide == 2, "drag from option 1 by one step: option 2")
-        // (far enough for done, short of address one step further)
-        m.dragEnded(first, translation: -70)
-        check(m.states[first]?.doneAt == DemoData.now, "dragged from option 1 back past rest to done: done")
+        // (back past rest and on to the far end)
+        m.dragEnded(first, translation: -200)
+        check(m.states[first]?.doneAt == DemoData.now, "dragged from option 1 back past rest to the far end: done")
         m.handle(.undo)
         check(same(m.states, start), "undo")
 
         // label clicks
-        m.select(first); m.handle(.left); m.pickSlide(-1)
+        m.select(first); leftToDone(m); m.pickSlide(-3)
         check(m.states[first]?.doneAt == DemoData.now, "clicking Done confirms")
         m.handle(.undo)
         m.handle(.right); m.handle(.right); m.pickSlide(1)

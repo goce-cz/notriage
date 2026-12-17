@@ -93,25 +93,31 @@ extension SelfCheck {
         // done, by Backspace and at the done step; the focus on an unmarked entry stays
         s = m; s.selected = "b"
         (s, e) = KeyReducer.reduce(s, .delete, ctx); check(e == .doneMarked(["a", "c"]) && s.selected == "b" && s.marked.isEmpty, "marks: backspace marks every marked entry done, whichever has focus")
-        s = m; s.selected = "c"; s.slide = -1
+        s = m; s.selected = "c"; s.slide = -3
         (s, e) = KeyReducer.reduce(s, .enter, ctx); check(e == .doneMarked(["a", "c"]) && s.selected == "d", "marks: enter at done, focus to the next remaining")
-        var last = UIState(tab: .direct, selected: "d"); last.marked = ["c", "d"]; last.slide = -1
+        var last = UIState(tab: .direct, selected: "d"); last.marked = ["c", "d"]; last.slide = -3
         (s, e) = KeyReducer.reduce(last, .enter, ctx); check(e == .doneMarked(["c", "d"]) && s.selected == "b", "marks: at the end of the list, the previous remaining")
         // address and copy: the entries stay, the marks go
-        s = m; s.slide = -2
+        s = m; s.slide = -1
         (s, e) = KeyReducer.reduce(s, .enter, ctx); check(e == .address(["a", "c"]) && s.marked.isEmpty && s.selected == "a" && s.slide == 0, "marks: address hands off every marked entry")
-        s = m; s.slide = -3
+        s = m; s.slide = -2
         (s, e) = KeyReducer.reduce(s, .enter, ctx); check(e == .copy(["a", "c"]) && s.marked.isEmpty && s.selected == "a", "marks: copy takes every marked entry")
+        s = m
+        for _ in 0..<3 { (s, _) = KeyReducer.reduce(s, .left, ctx) }
+        check(s.isDonePending(ctx) && s.marked == ["a", "c"], "marks: left three times, done pending for the marks")
         // a drag released (the same path)
         (_, e) = KeyReducer.release(m, at: 1, ctx); check(e == .snoozeMarked(["a", "c"], 0), "marks: release at option 1")
-        (_, e) = KeyReducer.release(m, at: -1, ctx); check(e == .doneMarked(["a", "c"]), "marks: release at done")
+        (_, e) = KeyReducer.release(m, at: -3, ctx); check(e == .doneMarked(["a", "c"]), "marks: release at done")
+        (_, e) = KeyReducer.release(m, at: -8, ctx); check(e == .doneMarked(["a", "c"]), "marks: release far past copy, done")
+        (_, e) = KeyReducer.release(m, at: -1, ctx); check(e == .address(["a", "c"]), "marks: release at address")
         // Enter at rest and Space act on the focused entry only
         s = m; s.selected = "b"
         (s, e) = KeyReducer.reduce(s, .enter, ctx); check(e == .open("b") && s.marked == ["a", "c"], "marks: enter at rest opens the focused entry only")
         (s, _) = KeyReducer.reduce(s, .space, ctx); check(s.expanded == ["b"] && s.marked == ["a", "c"], "marks: space expands the focused entry only")
         // with the focus on a Start here line the slide still acts on the marks
         var line = m; line.focus = .summary(0)
-        (s, _) = KeyReducer.reduce(line, .left, ctx); check(s.slide == -1, "marks: a slide with the focus on a Start here line")
+        (s, _) = KeyReducer.reduce(line, .left, ctx); (s, _) = KeyReducer.reduce(s, .left, ctx); (s, _) = KeyReducer.reduce(s, .left, ctx)
+        check(s.slide == -3, "marks: a slide with the focus on a Start here line")
         (_, e) = KeyReducer.reduce(s, .enter, ctx); check(e == .doneMarked(["a", "c"]), "marks: and its done")
         // the set-aside row keeps acting on every set-aside entry
         var header = m; header.focus = .setAsideHeader
@@ -121,7 +127,7 @@ extension SelfCheck {
         // without marks, as before
         (_, e) = KeyReducer.reduce(UIState(tab: .direct, selected: "a"), .delete, ctx); check(e == .done("a"), "no marks: backspace on one entry")
         (_, e) = KeyReducer.reduce(UIState(tab: .direct, selected: "a", slide: 2), .enter, ctx); check(e == .snooze("a", 1), "no marks: one snooze")
-        (_, e) = KeyReducer.reduce(UIState(tab: .direct, selected: "a", slide: -2), .enter, ctx); check(e == .address(["a"]), "no marks: one address")
+        (_, e) = KeyReducer.reduce(UIState(tab: .direct, selected: "a", slide: -1), .enter, ctx); check(e == .address(["a"]), "no marks: one address")
         (_, e) = KeyReducer.reduce(UIState(tab: .direct, selected: "a"), .escape, ctx); check(e == .close, "no marks: esc closes")
     }
 
@@ -169,9 +175,9 @@ extension SelfCheck {
         check(marked.allSatisfy { m.states[$0]?.doneAt == DemoData.now } && m.toast?.text == "3 done" && m.ui.selected == keys[1], "marks model: backspace, 3 done, focus stays")
         m.handle(.undo)
         check(same(m.states, start) && m.ui.marked == Set(marked), "marks model: undo of done")
-        // done at the done step
-        m.handle(.left)
-        check(marked.allSatisfy { m.slide(of: $0) == -1 }, "marks model: all at done")
+        // done at the done step, the far end
+        SelfCheck.leftToDone(m)
+        check(m.pendingLeftStep == .done && marked.allSatisfy { m.slide(of: $0) == -m.leftSteps }, "marks model: all at done")
         m.handle(.enter)
         check(marked.allSatisfy { m.states[$0]?.doneAt == DemoData.now } && m.toast?.text == "3 done", "marks model: enter at done")
         m.handle(.undo)
@@ -239,7 +245,9 @@ extension SelfCheck {
         m.dragChanged(keys[3], translation: -45)
         check(m.isDragging(keys[0]) && m.isDragging(keys[3]) && !m.isDragging(keys[1]) && m.cardOffset(keys[0]) == m.cardOffset(keys[3])
               && m.cardOffset(keys[0]) == -45 && m.markedInPlay == 2, "marks pointer: dragging a marked card moves every marked card")
-        m.dragEnded(keys[3], translation: -45)
+        m.dragChanged(keys[3], translation: -400)
+        check(m.pendingLeftStep == .done && m.cardOffset(keys[0]) == m.cardOffset(keys[3]), "marks pointer: on to the far end, every marked card at done")
+        m.dragEnded(keys[3], translation: -400)
         check([keys[0], keys[3]].allSatisfy { m.states[$0]?.doneAt == DemoData.now } && m.toast?.text == "2 done" && m.ui.marked.isEmpty,
               "marks pointer: released at done, both done")
         m.handle(.undo)
@@ -267,8 +275,8 @@ extension SelfCheck {
         for k in marked { m.toggleMark(k) }
         m.select(keys[1])
         // copy: one message for all, nothing marked done, marks cleared
-        for _ in 0..<m.leftSteps { m.handle(.left) }
-        check(m.pendingLeftStep == .copy && marked.allSatisfy { m.slide(of: $0) == -3 }, "marks agents: every marked card at copy")
+        m.handle(.left); m.handle(.left)
+        check(m.pendingLeftStep == .copy && marked.allSatisfy { m.slide(of: $0) == -2 }, "marks agents: every marked card at copy")
         m.handle(.enter)
         let expected = agentHandoffMessage(prompt: m.settings.agents.prompt,
                                            entries: marked.compactMap { k in m.entries(.team).first { $0.key == k } }.map { ($0, DemoData.panelData.timelines[$0.key] ?? []) })
@@ -277,8 +285,8 @@ extension SelfCheck {
               "marks agents: copy toast, entries stay, marks cleared")
         // address: the picker for every marked entry, in display order
         for k in marked { m.toggleMark(k) }
-        m.handle(.left); m.handle(.left)
-        check(m.pendingLeftStep == .address, "marks agents: at address")
+        m.handle(.left)
+        check(m.pendingLeftStep == .address && marked.allSatisfy { m.slide(of: $0) == -1 }, "marks agents: at address")
         m.handle(.enter)
         check(m.picker?.keys == marked && m.picker?.subject == "3 updates" && m.ui.marked.isEmpty && m.ui.slide == 0, "marks agents: address opens the picker for all of them")
         check(same(m.states, start) && launcher.launched.isEmpty && closed() == 0, "marks agents: nothing written or launched yet")
