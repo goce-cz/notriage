@@ -35,6 +35,12 @@ final class SettingsController {
     @ObservationIgnored lazy var terminalApps: [(id: String, name: String)] = TerminalApps.available()
     /// Agents pane: "Choose…" on a repository's folder (an open panel in the app).
     @ObservationIgnored var chooseFolder: (_ repo: String) -> String? = { AgentFolderPanel.choose(repo: $0) }
+    /// Agents pane, MCP server: whether it listens (set by the app's `MCPServerController`; fixed in renders).
+    var mcpStatus: MCPServerStatus = .off
+    /// Agents pane, MCP server: the last change an agent made through it (reads the panel model, so the line updates).
+    @ObservationIgnored var mcpLastChange: () -> PanelModel.AgentChange? = { nil }
+    /// Agents pane: "Copy" next to a registration command (the general pasteboard in the app; a recording one in checks).
+    @ObservationIgnored var pasteboard: AgentPasteboard = SystemPasteboard()
     /// Called after every change with (old, new).
     @ObservationIgnored var onChange: (Settings, Settings) -> Void = { _, _ in }
     @ObservationIgnored private var pendingSave: Task<Void, Never>?

@@ -16,13 +16,14 @@ public struct Settings: Codable, Equatable, Sendable {
     public var timeline = Timeline()
     public var shortcuts = Shortcuts()
     public var agents = Agents()
+    public var mcp = MCP()
 
     public init(rules: Rules = .init(), wake: Wake = .init(), done: Done = .init(), snooze: Snooze = .init(),
                 sync: Sync = .init(), notifications: Notifications = .init(), ai: AI = .init(), timeline: Timeline = .init(),
-                shortcuts: Shortcuts = .init(), agents: Agents = .init()) {
+                shortcuts: Shortcuts = .init(), agents: Agents = .init(), mcp: MCP = .init()) {
         self.rules = rules; self.wake = wake; self.done = done; self.snooze = snooze
         self.sync = sync; self.notifications = notifications; self.ai = ai; self.timeline = timeline
-        self.shortcuts = shortcuts; self.agents = agents
+        self.shortcuts = shortcuts; self.agents = agents; self.mcp = mcp
     }
 
     public init(from decoder: Decoder) throws {
@@ -38,6 +39,7 @@ public struct Settings: Codable, Equatable, Sendable {
         timeline = try c.value(.timeline, d.timeline)
         shortcuts = try c.value(.shortcuts, d.shortcuts)
         agents = try c.value(.agents, d.agents)
+        mcp = try c.value(.mcp, d.mcp)
     }
 
     private enum Defaults { static let value = Settings() }
@@ -357,6 +359,38 @@ extension Settings {
             } else {
                 folders.append(RepoFolder(repo: repo, path: path))
             }
+        }
+    }
+}
+
+extension Settings {
+    // MARK: MCP server (coding agents list the inbox and mark entries done or snoozed)
+
+    public struct MCP: Codable, Equatable, Sendable {
+        /// Ports the settings accept (no privileged ports).
+        public static let allowedPorts: ClosedRange<Int> = 1024...65535
+        public static let defaultPort = Int(MCPHTTPServer.defaultPort)
+
+        /// The app serves the inbox on 127.0.0.1 while it runs.
+        public var enabled = true
+        /// As stored; use `effectivePort` when listening.
+        public var port = MCP.defaultPort
+
+        public init() {}
+        public init(enabled: Bool, port: Int) { self.enabled = enabled; self.port = port }
+
+        /// `port` when it is in `allowedPorts`, else the default (a hand-edited file with a bad value still works).
+        public var effectivePort: Int { MCP.isValid(port) ? port : MCP.defaultPort }
+        public static func isValid(_ port: Int) -> Bool { allowedPorts.contains(port) }
+
+        /// "http://127.0.0.1:47613/mcp".
+        public var endpoint: String { "http://127.0.0.1:\(effectivePort)/mcp" }
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            let d = MCP()
+            enabled = try c.value(.enabled, d.enabled)
+            port = try c.value(.port, d.port)
         }
     }
 }

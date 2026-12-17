@@ -60,6 +60,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var notificationStatus: String { notifier.status }
     /// Called when `notificationStatus` may have changed.
     var onNotificationStatusChange: (String) -> Void = { _ in }
+    /// The MCP server for coding agents, over the live model (never in demo mode).
+    private var mcp: MCPServerController?
 
     /// `settingsURL` is ignored in demo mode, which keeps its settings in memory.
     init(demo: Bool, settingsURL: URL) {
@@ -89,6 +91,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         bannerCenter?.onClick = { [weak self] key, tab in self?.notifier.clicked(key: key, tab: tab) }
         notifier.onOpen = { [weak self] key, tab in self?.showEntry(key, tab: tab) }
         notifier.onStatusChange = { [weak self] status in self?.onNotificationStatusChange(status) }
+        settings.mcpLastChange = { [weak model] in model?.lastAgentChange }
+        if demo {
+            settings.mcpStatus = .demo
+        } else {
+            let controller = settings
+            mcp = MCPServerController(inbox: PanelMCPInbox(model: model)) { [weak controller] status in controller?.mcpStatus = status }
+        }
         if !demo {
             model.onLoaded = { [weak self] data, shown in self?.notifier.loaded(data, shown: shown) ?? [] }
             model.onInsightsAnswer = { [weak self] result, asked in self?.notifier.aiAnswered(result, asked: asked) }
@@ -114,6 +123,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if let error = settings.loadError { NSLog("Notriage: settings.json could not be read: %@. Using defaults.", error) }
         model.refresh()
         scheduleRefreshTimer()
+        mcp?.apply(settings.settings.mcp)
     }
 
     /// "Address": live services in the app (demo: its fixed threads and a recording launcher, but the real folder
@@ -134,7 +144,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         model.agents = services
     }
 
-    func applicationWillTerminate(_ notification: Notification) { settings.flush() }
+    func applicationWillTerminate(_ notification: Notification) {
+        mcp?.stop()
+        settings.flush()
+    }
 
     // MARK: - Settings
 
@@ -147,6 +160,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if old.sync.clampedIntervalSeconds != new.sync.clampedIntervalSeconds { scheduleRefreshTimer() }
         if old.notifications.bannersEnabled != new.notifications.bannersEnabled { notifier.setEnabled(new.notifications.bannersEnabled) }
         notifier.setAIBanners(new.aiWritesBanners)
+        // Switching on or off applies now; a port being typed applies a moment after the last digit.
+        if old.mcp != new.mcp { mcp?.apply(new.mcp, debouncePort: old.mcp.enabled == new.mcp.enabled) }
         if old.shortcuts != new.shortcuts {
             // Unregisters the old shortcut and registers the new one now (or when recording ends, if the field is recording).
             settings.hotKey.apply(new.shortcuts.togglePanel)

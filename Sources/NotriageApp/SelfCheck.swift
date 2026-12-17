@@ -31,6 +31,7 @@ enum SelfCheck {
         aiChecks()
         notifierChecks()
         agentChecks()
+        mcpChecks()
         print(failures == 0 ? "selfcheck: all \(checks) passed" : "selfcheck: \(failures) failed")
         return failures == 0
     }

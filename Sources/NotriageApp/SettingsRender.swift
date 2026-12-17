@@ -14,6 +14,7 @@ import NotriageCore
 /// - `--window`: the whole window (sidebar and pane) at its default size instead of the pane alone.
 /// - `--load-error`: with the "could not be read" notice. `--changed`: non-default values (dependent controls
 ///   disabled, a custom refresh interval, a passed and a duplicate snooze option, an AI provider, own activity hidden).
+/// - Agents pane, MCP server: listening with one agent change by default; `--mcp-in-use`: the port is taken; `--mcp-off`: off.
 /// - `--settings <path>`: read that settings file instead (read only), e.g. to show the file path line or a real load error.
 /// - The General pane's shortcut field: `--recording` draws it recording; `--hotkey-rejected` adds the line for a refused
 ///   key press; `--hotkey-failed` registers through a fake that refuses (the "another app" line); `--hotkey-none` stores
@@ -74,6 +75,17 @@ enum SettingsRenderer {
         controller.hotKey.apply(controller.settings.shortcuts.togglePanel)
         controller.previewRecording = args.contains("--recording") || args.contains("--hotkey-rejected")
         if args.contains("--hotkey-rejected") { controller.previewRejection = KeyShortcut.Problem.needsModifier.message }
+        // Agents pane, MCP server: listening on the default port with one change by an agent, unless
+        // --mcp-in-use (the port is taken) or --mcp-off (switched off). Nothing is bound by a render.
+        if args.contains("--mcp-off") { controller.update { $0.mcp.enabled = false } }
+        let mcpPort = controller.settings.mcp.effectivePort
+        controller.mcpStatus = args.contains("--mcp-in-use") ? .portInUse(port: mcpPort)
+            : controller.settings.mcp.enabled ? .listening(port: mcpPort) : .off
+        if !args.contains("--mcp-off") {
+            let change = PanelModel.AgentChange(action: .done, count: 3, at: DemoData.at(0, "12:02"))
+            controller.mcpLastChange = { change }
+        }
+        controller.pasteboard = RecordingPasteboard()
         if args.contains("--load-error") {
             controller.simulateLoadError("rules.hideOthersDrafts should be true or false")
         }

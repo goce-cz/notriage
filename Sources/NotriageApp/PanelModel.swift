@@ -1170,6 +1170,197 @@ final class PanelModel {
         if copyMessage { show(Self.desktopCopiedToast, canUndo: false) } else { onClose() }
     }
 
+    // MARK: - Agent actions (the MCP server, see MCPBridge.swift)
+
+    /// The tabs as the rules place them now (before snooze and done), in display order. Nil before the first load.
+    private var triagedNow: [TriageTab: [Entry]]? {
+        data.map { triage($0.snapshot, settings: settings.rules) }
+    }
+
+    private func requireData() throws -> PanelData {
+        guard let data else {
+            throw MCPInboxError.unavailable(lastLoadFailed
+                ? "the first sync from GitHub failed (\(errorText ?? "unknown error")); it is retried automatically."
+                : "the first sync from GitHub is still running; try again in a moment.")
+        }
+        return data
+    }
+
+    /// Visible (in the panel's tabs or set aside), done or snoozed, as `applyState` decided it.
+    private func agentStatus(_ e: Entry, data: PanelData, now: Date) -> MCPEntryStatus {
+        if (unfiltered[e.tab] ?? []).contains(where: { $0.key == e.key }) { return .visible }
+        let s = states[e.key]
+        if let doneAt = s?.doneAt,
+           doneStillHides(e, doneAt: doneAt, timeline: data.timelines[e.key], viewer: data.snapshot.viewer, settings: settings.done) {
+            return .done(at: doneAt)
+        }
+        if let until = s?.snoozedUntil, until > now { return .snoozed(until: until) }
+        return .visible
+    }
+
+    /// `list_inbox`: the panel's tabs in tab order, each in the order the panel shows it. Entries the model set aside
+    /// are included where they stand in their tab (the panel shows them in the set-aside row); snoozed ones on request.
+    func agentList(tab: TriageTab?, includeSnoozed: Bool) throws -> MCPInboxListing {
+        let data = try requireData()
+        let now = clock()
+        var out: [MCPInboxEntry] = []
+        for t in TriageTab.allCases where tab == nil || tab == t {
+            for e in triagedNow?[t] ?? [] {
+                switch agentStatus(e, data: data, now: now) {
+                case .visible: out.append(MCPInboxEntry(e, sentToAgent: states[e.key]?.sentToAgent))
+                case .snoozed(let until) where includeSnoozed:
+                    out.append(MCPInboxEntry(e, snoozedUntil: until, sentToAgent: states[e.key]?.sentToAgent))
+                default: break
+                }
+            }
+        }
+        return MCPInboxListing(viewer: data.snapshot.viewer, syncedAt: loadedAt ?? data.snapshot.fetchedAt, entries: out,
+                               snoozeOptions: makeOptions(now, settings.snooze))
+    }
+
+    /// `get_entry`: one entry the rules place in a tab, with its loaded timeline; nil when the rules do not list it.
+    func agentEntry(_ key: String) throws -> MCPInboxEntryDetail? {
+        let data = try requireData()
+        guard let e = agentTriaged(key) else { return nil }
+        let status = agentStatus(e, data: data, now: clock())
+        let s = states[key]
+        let until: Date? = { if case .snoozed(let u) = status { return u }; return nil }()
+        return MCPInboxEntryDetail(entry: MCPInboxEntry(e, snoozedUntil: until, sentToAgent: s?.sentToAgent), status: status,
+                                   doneAt: s?.doneAt, viewer: data.snapshot.viewer, timeline: data.timelines[key])
+    }
+
+    private func agentTriaged(_ key: String) -> Entry? {
+        guard let tabs = triagedNow else { return nil }
+        for t in TriageTab.allCases { if let e = tabs[t]?.first(where: { $0.key == key }) { return e } }
+        return nil
+    }
+
+    /// All keys must be placed in a tab by the rules (visible, set aside, snoozed or done); else nothing changes.
+    private func requireAgentKeys(_ keys: [String]) throws {
+        let missing = keys.filter { agentTriaged($0) == nil }
+        if !missing.isEmpty { throw MCPInboxError.notInInbox(missing) }
+    }
+
+    /// `mark_done`: what Backspace does to each entry (done mark, "Return to tab" dropped), written to the store; the
+    /// panel recomputes at once. No toast and nothing on the panel's undo stack: the agent has its own (`agentUndo`).
+    func agentMarkDone(_ keys: [String]) throws -> MCPChange {
+        _ = try requireData()
+        try requireAgentKeys(keys)
+        let now = clock()
+        let keys = Self.unique(keys)
+        let dropped = overruled.intersection(keys)
+        if !dropped.isEmpty { overruled.subtract(dropped); saveOverrules() }
+        agentChange(keys, action: .done, overrules: dropped) { $0.markDone(at: now) }
+        return MCPChange(keys: keys)
+    }
+
+    /// `snooze`: what a snooze step does to each entry (wake time, when, the checks at the time for waking early).
+    func agentSnooze(_ keys: [String], until target: MCPSnoozeTarget) throws -> MCPChange {
+        _ = try requireData()
+        let now = clock()
+        let options = makeOptions(now, settings.snooze)
+        let until: Date, label: String
+        switch target {
+        case .option(let i):
+            guard options.indices.contains(i) else { throw MCPInboxError.unknownSnoozeOption(options: options.map(\.label)) }
+            until = options[i].until; label = options[i].label
+        case .optionLabel(let l):
+            let wanted = l.trimmingCharacters(in: .whitespaces)
+            guard let o = options.first(where: { $0.label.caseInsensitiveCompare(wanted) == .orderedSame }) else {
+                throw MCPInboxError.unknownSnoozeOption(options: options.map(\.label))
+            }
+            until = o.until; label = o.label
+        case .until(let d):
+            guard d > now else { throw MCPInboxError.snoozeInPast(now: now) }
+            until = d; label = mcpISO(d)
+        }
+        try requireAgentKeys(keys)
+        let keys = Self.unique(keys)
+        agentChange(keys, action: .snoozed, label: label) { snooze(&$0, until: until, now: now) }
+        return MCPChange(keys: keys, until: until, label: label)
+    }
+
+    /// `undo`: reverts the latest agent step not undone yet. An entry whose state changed since (in the panel, or by a
+    /// later step) is left as it is and reported as skipped.
+    func agentUndo() throws -> MCPUndo {
+        guard let step = agentUndoStack.popLast() else { return MCPUndo(action: nil) }
+        var restored: [String] = [], skipped: [String] = []
+        for (old, written) in zip(step.before, step.after) {
+            let current = states[old.key] ?? ItemState(key: old.key)
+            if current == written { write(old); restored.append(old.key) } else { skipped.append(old.key) }
+        }
+        let overrules = step.overrules.intersection(restored)
+        if !overrules.isEmpty { overruled.formUnion(overrules); saveOverrules() }
+        if !restored.isEmpty {
+            agentSettled()
+            lastAgentChange = AgentChange(action: .undone, count: restored.count, at: clock())
+        }
+        return MCPUndo(action: step.action == .done ? "mark_done" : "snooze", restored: restored, skipped: skipped)
+    }
+
+    /// What an agent did last through the MCP server, shown as one line in the Agents settings pane.
+    struct AgentChange: Equatable {
+        enum Action: Equatable { case done, snoozed, undone }
+        var action: Action
+        var count: Int
+        var at: Date
+        /// Snooze: the option label (or the ISO time asked for).
+        var label: String? = nil
+
+        /// "Last change by an agent: 3 marked done, 14:02".
+        func line(now: Date) -> String {
+            let what: String
+            switch action {
+            case .done: what = "\(count) marked done"
+            case .snoozed: what = "\(count) snoozed" + (label.map { " until \(inSentence($0))" } ?? "")
+            case .undone: what = "\(count) restored by undo"
+            }
+            return "Last change by an agent: \(what), \(TimeFormat(now: now).clock(at))"
+        }
+    }
+    private(set) var lastAgentChange: AgentChange?
+
+    private struct AgentStep {
+        var action: AgentChange.Action
+        var before: [ItemState]
+        var after: [ItemState]
+        var overrules: Set<String>
+    }
+    @ObservationIgnored private var agentUndoStack: [AgentStep] = []
+    /// Agent undo steps kept at most.
+    static let agentUndoLimit = 50
+
+    private func agentChange(_ keys: [String], action: AgentChange.Action, label: String? = nil, overrules: Set<String> = [],
+                             edit: (inout ItemState) -> Void) {
+        var before: [ItemState] = [], after: [ItemState] = []
+        for key in keys {
+            let old = states[key] ?? ItemState(key: key)
+            var new = old
+            edit(&new)
+            write(new)
+            before.append(old); after.append(new)
+        }
+        agentUndoStack.append(AgentStep(action: action, before: before, after: after, overrules: overrules))
+        if agentUndoStack.count > Self.agentUndoLimit { agentUndoStack.removeFirst(agentUndoStack.count - Self.agentUndoLimit) }
+        agentSettled()
+        lastAgentChange = AgentChange(action: action, count: keys.count, at: clock(), label: label)
+    }
+
+    /// After an agent's change: recompute as a sync does (the selection moves on when the focused entry went), and a
+    /// drag on a card that is gone ends.
+    private func agentSettled() {
+        recompute()
+        if let d = drag, entry(d.key) == nil, d.key != UIState.setAsideHeaderKey || setAside.isEmpty {
+            drag = nil
+            ui.slide = 0
+        }
+    }
+
+    private static func unique(_ keys: [String]) -> [String] {
+        var seen = Set<String>()
+        return keys.filter { seen.insert($0).inserted }
+    }
+
     // MARK: - Helpers
 
     private func entry(_ key: String) -> Entry? {

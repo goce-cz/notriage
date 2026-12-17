@@ -84,7 +84,9 @@ struct SettingsPaneView: View {
                 DoneSection(c: controller)
             case .general: GeneralSection(c: controller)
             case .ai: AISection(c: controller)
-            case .agents: AgentsSection(c: controller)
+            case .agents:
+                AgentsSection(c: controller)
+                MCPSection(c: controller, now: now)
             }
         }
         .formStyle(.grouped)
@@ -644,6 +646,104 @@ private struct AgentsSection: View {
     private var prompt: Binding<String> {
         Binding(get: { c.settings.agents.prompt },
                 set: { v in c.update(debounce: .milliseconds(600)) { $0.agents.prompt = v } })
+    }
+}
+
+// MARK: - MCP server
+
+/// The MCP server coding agents use to list the inbox and mark entries done or snoozed: the switch, the port, the
+/// status (and the last change an agent made), and the commands that register it with Claude Code and Codex.
+private struct MCPSection: View {
+    let c: SettingsController
+    var now: () -> Date
+    /// The port field as typed, until it is a valid port (nil: shows the stored port).
+    private let draft = State(initialValue: String?.none)
+
+    var body: some View {
+        let m = c.settings.mcp
+        let on = m.enabled
+        let typed = draft.wrappedValue
+        let invalid = typed.map { MCPSettingsText.port($0) == nil } ?? false
+        Section {
+            ToggleRow("Let agents triage through MCP", "Agents can list the inbox, read an entry and mark entries done or "
+                      + "snoozed, as you would in the panel.", c.binding(\.mcp.enabled))
+            LabeledContent {
+                TextField("Port", text: port, prompt: Text(String(Settings.MCP.defaultPort)))
+                    .labelsHidden()
+                    .textFieldStyle(.roundedBorder)
+                    .multilineTextAlignment(.trailing)
+                    .frame(width: 80)
+            } label: {
+                Text("Port").foregroundStyle(on ? .primary : .tertiary)
+                Text(invalid ? MCPSettingsText.portHint : "Where the server listens on 127.0.0.1. Default \(Settings.MCP.defaultPort).")
+                    .foregroundStyle(invalid ? AnyShapeStyle(.orange) : AnyShapeStyle(on ? .secondary : .tertiary))
+            }
+            .disabled(!on)
+            VStack(alignment: .leading, spacing: 4) {
+                statusLine(on: on)
+                if let change = c.mcpLastChange() {
+                    Text(change.line(now: now())).font(.callout).foregroundStyle(.secondary)
+                }
+            }
+        } header: {
+            HeaderWithNote(title: "MCP server", note: "Changes stay in Notriage on this Mac; nothing is written to GitHub.")
+        }
+        Section {
+            CommandRow(c: c, title: "Claude Code", command: MCPSettingsText.claudeCommand(port: m.effectivePort))
+            CommandRow(c: c, title: "Codex", command: MCPSettingsText.codexCommand(port: m.effectivePort))
+            Text("Requests are accepted from this Mac only and need no sign-in.")
+                .font(.callout).foregroundStyle(.secondary)
+        } header: {
+            HeaderWithNote(title: "Register with an agent", note: "Run once in Terminal. The app must be running when the agent starts.")
+        }
+        .disabled(!on)
+    }
+
+    @ViewBuilder private func statusLine(on: Bool) -> some View {
+        let text = MCPSettingsText.status(c.mcpStatus, settings: c.settings.mcp)
+        if on && c.mcpStatus.isProblem {
+            Label {
+                Text(text)
+            } icon: {
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.yellow)
+            }
+            .font(.callout).foregroundStyle(.secondary)
+        } else {
+            Text(text).font(.callout).foregroundStyle(.secondary)
+        }
+    }
+
+    /// Applied as soon as it is a valid port (the server restarts a moment after typing stops).
+    private var port: Binding<String> {
+        Binding(get: { draft.wrappedValue ?? String(c.settings.mcp.port) },
+                set: { v in
+                    draft.wrappedValue = v
+                    if let n = MCPSettingsText.port(v) { c.update(debounce: .milliseconds(600)) { $0.mcp.port = n } }
+                })
+    }
+}
+
+/// One registration command: what it is for, the command as selectable text, and Copy.
+private struct CommandRow: View {
+    let c: SettingsController
+    let title: String
+    let command: String
+    @Environment(\.isEnabled) private var isEnabled
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 10) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).foregroundStyle(isEnabled ? .primary : .tertiary)
+                Text(command)
+                    .font(.system(.callout, design: .monospaced))
+                    .foregroundStyle(isEnabled ? .secondary : .tertiary)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 8)
+            Button("Copy") { c.pasteboard.setString(command) }
+                .help("Copy the command")
+        }
     }
 }
 

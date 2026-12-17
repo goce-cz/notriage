@@ -53,6 +53,26 @@ your visible entries to it after a sync that brought changes, and shows:
 The tool is run with its tools disabled, in an empty temporary folder. Results are cached, so an unchanged sync
 makes no call.
 
+## MCP server (for coding agents)
+
+While it runs, the app serves your inbox to coding agents over MCP (Streamable HTTP) at
+`http://127.0.0.1:47613/mcp`. Agents can list the inbox, read an entry's timeline, mark entries done, snooze them
+and undo that, as you would in the panel; an open panel updates at once. Changes stay in Notriage on this Mac:
+nothing is written to GitHub. The server listens on 127.0.0.1 only, has no authentication, and refuses requests from
+web pages (a non-localhost `Origin`) and DNS-rebinding hosts.
+
+It is on by default. Settings > Agents > MCP server has the switch, the port (default 47613), whether it is
+listening (or that the port is taken), the last change an agent made, and the two commands to register it, built
+from the port, each with a Copy button. Register it once (the app must be running when the agent starts):
+
+```sh
+claude mcp add --transport http --scope user notriage http://127.0.0.1:47613/mcp   # Claude Code
+codex mcp add notriage --url http://127.0.0.1:47613/mcp                           # Codex
+```
+
+To try the connection without the app, `swift run notriage mcp --demo [--port N]` serves a small made-up inbox on
+the same address (changes kept in memory, Ctrl+C stops). `NotriageApp --demo` does not start the server.
+
 ## Build from source
 
 Needs Swift (Xcode or the Command Line Tools).
