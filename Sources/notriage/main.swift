@@ -9,6 +9,9 @@ import NotriageCore
 //   --cost      run what one app sync runs (the snapshot, then the timelines of the entries in tabs) and print
 //               the GraphQL points each part used and the allowance left; --syncs N runs N syncs in a row with
 //               the timeline cache kept between them, as the app does
+//        notriage mcp --demo [--port N]
+//   mcp --demo  serve the MCP endpoint (http://127.0.0.1:N/mcp) in the foreground over a small made-up inbox, to try
+//               an agent's connection without the app; the real inbox is served by the running app
 var args = Array(CommandLine.arguments.dropFirst())
 func option(_ name: String) -> String? {
     guard let i = args.firstIndex(of: name), i + 1 < args.count else { return nil }
@@ -44,6 +47,40 @@ func runCost(syncs: Int, savePath: String?) throws {
         }
     }
 }
+
+/// `mcp --demo [--port N]`: the HTTP MCP server over the demo inbox, until interrupted.
+func runMCPDemo() -> Never {
+    func fail(_ text: String) -> Never { FileHandle.standardError.write(Data("notriage: \(text)\n".utf8)); exit(2) }
+    var rest = Array(args.dropFirst())
+    guard let demo = rest.firstIndex(of: "--demo") else {
+        fail("the MCP server runs inside the Notriage app; `notriage mcp --demo [--port N]` serves a made-up inbox for trying a connection")
+    }
+    rest.remove(at: demo)
+    var port = MCPHTTPServer.defaultPort
+    if let i = rest.firstIndex(of: "--port") {
+        guard i + 1 < rest.count, let p = UInt16(rest[i + 1]) else { fail("--port wants a number from 0 to 65535") }
+        port = p
+        rest.removeSubrange(i...i + 1)
+    }
+    if !rest.isEmpty { fail("unknown arguments: \(rest.joined(separator: " "))") }
+    let log: @Sendable (String) -> Void = { FileHandle.standardError.write(Data("\($0)\n".utf8)) }
+    let server = MCPHTTPServer(port: port, inbox: MCPMemoryInbox.demo(), log: log)
+    Task {
+        do {
+            try await server.start()
+            log("Serving a made-up demo inbox (changes are kept in memory only). Ctrl+C stops.")
+        } catch {
+            fail("\(error)")
+        }
+    }
+    signal(SIGINT, SIG_IGN)
+    let stop = DispatchSource.makeSignalSource(signal: SIGINT, queue: .main)
+    stop.setEventHandler { server.stop(); exit(0) }
+    stop.resume()
+    dispatchMain()
+}
+
+if args.first == "mcp" { runMCPDemo() }
 
 do {
     // --timeline owner/repo#N [--reviews K]: the events the app would show for one pull request, without their text.

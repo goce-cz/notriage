@@ -118,3 +118,13 @@ struct KeyCap: View {
             .background(RoundedRectangle(cornerRadius: 5).fill(p.chip))
     }
 }
+
+/// The bare AI star, for marks outside the timeline rail (the Address label, "Sent to agent").
+struct SparkleMark: View {
+    var size: CGFloat = 11
+    /// Points; heavier next to bold glyphs (the Address label sits beside Done's bold check).
+    var lineWidth: CGFloat = 1
+    var body: some View {
+        GlyphShape(glyph: .sparkle).stroke(style: StrokeStyle(lineWidth: lineWidth, lineCap: .round, lineJoin: .round)).frame(width: size, height: size)
+    }
+}

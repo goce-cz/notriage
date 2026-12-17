@@ -1,12 +1,31 @@
 import CoreGraphics
 
+/// A step left of rest on the slide axis: what confirming it does.
+enum LeftStep: Equatable {
+    /// Mark the entry done.
+    case done
+    /// "Address with agent": hand the entry to a coding-agent thread (the thread picker).
+    case address
+    /// "Copy for agent": the hand-off message on the pasteboard.
+    case copy
+
+    /// The steps that exist, nearest first: done always; address while "Address" is on with a provider available;
+    /// copy whenever "Address" is on in settings (it needs no provider).
+    static func available(address: Bool, copy: Bool) -> [LeftStep] {
+        [.done] + (address ? [.address] : []) + (copy ? [.copy] : [])
+    }
+}
+
 /// The one horizontal axis an entry's card moves on, shared by the keys, a pointer drag and a trackpad swipe:
 ///
-///     ... done (-1) <- rest (0) -> option 1 -> option 2 -> ...
+///     copy (-3) <- address (-2) <- done (-1) <- rest (0) -> option 1 -> option 2 -> ...
 ///
-/// Positions are card offsets in points. The keyboard puts the card exactly at `offset(forSlide:)`; a drag moves it
-/// 1:1 with the pointer and the slide position is the furthest step whose rest offset the card has reached, so a
-/// drag paused at a step looks exactly like the keyboard at that step. Pure, so the self check covers it.
+/// Left of rest are the `LeftStep`s that exist (`LeftStep.available`), nearest first: done, then address (when on
+/// with a provider), then copy (when Address is on in settings). Without a provider copy is at -2; with Address off
+/// only done is there. Positions are card offsets in points. The keyboard puts the card exactly at
+/// `offset(forSlide:)`; a drag moves it 1:1 with the pointer and the slide position is the furthest step whose rest
+/// offset the card has reached, so a drag paused at a step looks exactly like the keyboard at that step. Pure, so the
+/// self check covers it.
 enum SlideAxis {
     /// One step: the width of one vertical label in the gap.
     static let step = Metrics.snoozeLabelWidth
@@ -17,23 +36,35 @@ enum SlideAxis {
     /// Horizontal means |dx| at least this many times |dy|.
     static let horizontalRatio: CGFloat = 1.5
 
-    /// The card's offset at rest position `slide`: 0, n steps + lead to the right, or one step + lead to the left.
+    /// The step at slide position `slide` (negative), nil at rest, on the snooze side or past the last step.
+    static func leftStep(at slide: Int, _ steps: [LeftStep]) -> LeftStep? {
+        guard slide < 0, steps.indices.contains(-slide - 1) else { return nil }
+        return steps[-slide - 1]
+    }
+
+    /// The slide position of `step`, nil when it does not exist.
+    static func slide(of step: LeftStep, _ steps: [LeftStep]) -> Int? {
+        steps.firstIndex(of: step).map { -($0 + 1) }
+    }
+
+    /// The card's offset at rest position `slide`: 0, n steps + lead to the right, or n steps + lead to the left.
     static func offset(forSlide slide: Int) -> CGFloat {
         guard slide != 0 else { return 0 }
         return CGFloat(slide) * step + (slide > 0 ? lead : -lead)
     }
 
     /// The slide position of a card at offset `x`: the furthest step it has fully uncovered.
-    static func slide(forOffset x: CGFloat, optionCount: Int) -> Int {
+    static func slide(forOffset x: CGFloat, optionCount: Int, leftSteps: Int = 1) -> Int {
         if optionCount > 0, x >= offset(forSlide: 1) { return min(optionCount, Int(((x - lead) / step).rounded(.down))) }
-        if x <= offset(forSlide: -1) { return -1 }
+        if x <= offset(forSlide: -1) { return -min(max(1, leftSteps), Int(((-x - lead) / step).rounded(.down))) }
         return 0
     }
 
-    /// Where the card is drawn for a pointer at offset `x`: 1:1 between done and the last option, with resistance past either end.
-    static func visualOffset(forOffset x: CGFloat, optionCount: Int) -> CGFloat {
+    /// Where the card is drawn for a pointer at offset `x`: 1:1 between the leftmost step (done, address or copy) and the
+    /// last option, with resistance past either end.
+    static func visualOffset(forOffset x: CGFloat, optionCount: Int, leftSteps: Int = 1) -> CGFloat {
         let high = offset(forSlide: max(0, optionCount))
-        let low = offset(forSlide: -1)
+        let low = offset(forSlide: -max(1, leftSteps))
         if x > high { return high + resisted(x - high) }
         if x < low { return low - resisted(low - x) }
         return x

@@ -29,6 +29,12 @@ final class SettingsController {
     @ObservationIgnored var previewRecording = false
     /// For `--render-settings --hotkey-rejected` only: the line shown for a refused key press while recording.
     @ObservationIgnored var previewRejection: String?
+    /// Agents pane: whether a provider's CLI is on this Mac ("not installed" otherwise). Fixed in renders.
+    @ObservationIgnored var agentInstalled: (AgentProvider) -> Bool = { locateAICLI($0.aiProvider).path != nil }
+    /// Agents pane: the terminal apps that can run the launch script (installed and declared to open .command files).
+    @ObservationIgnored lazy var terminalApps: [(id: String, name: String)] = TerminalApps.available()
+    /// Agents pane: "Choose…" on a repository's folder (an open panel in the app).
+    @ObservationIgnored var chooseFolder: (_ repo: String) -> String? = { AgentFolderPanel.choose(repo: $0) }
     /// Called after every change with (old, new).
     @ObservationIgnored var onChange: (Settings, Settings) -> Void = { _, _ in }
     @ObservationIgnored private var pendingSave: Task<Void, Never>?
@@ -253,6 +259,30 @@ enum SettingsUI {
     static func storedModel(_ text: String, choices: [AIModelChoice] = []) -> String? {
         let v = modelValue(text, choices: choices)
         return v.isEmpty ? nil : v
+    }
+    /// The Agents pane's options matter only while Address is on.
+    static func agentOptionsEnabled(_ a: Settings.Agents) -> Bool { a.addressEnabled }
+    /// The "Resume threads in" choices.
+    static func resumePlaceName(_ p: Settings.Agents.ResumePlace) -> String {
+        switch p {
+        case .whereCreated: return "Where they were created"
+        case .terminal: return "Always the terminal"
+        }
+    }
+    /// One line under a provider's switch: what it does, or that its CLI is missing.
+    static func agentProviderDetail(_ p: AgentProvider, installed: Bool) -> String {
+        guard installed else { return "Not installed: the \(p == .claude ? "claude" : "codex") command was not found." }
+        return p == .claude ? "New and existing Claude Code threads." : "New and existing Codex threads."
+    }
+    /// The terminal picker's choices: "System default" (nil), then the apps available, plus a stored app that is gone
+    /// (shown so the choice is not silently changed; the launch falls back to the system default).
+    static func terminalChoices(stored: String?, available: [(id: String, name: String)]) -> [(id: String?, name: String)] {
+        var out: [(id: String?, name: String)] = [(nil, "System default")] + available.map { ($0.id, $0.name) }
+        if let stored, !available.contains(where: { $0.id == stored }) {
+            let name = TerminalApps.candidates.first { $0.id == stored }?.name ?? stored
+            out.append((stored, "\(name) (not available)"))
+        }
+        return out
     }
     /// The three AI features need a provider.
     static func aiFeaturesEnabled(_ ai: Settings.AI) -> Bool { ai.isEnabled }

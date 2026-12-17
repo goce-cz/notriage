@@ -9,7 +9,7 @@ import NotriageCore
 /// hosted in an offscreen window and captured with `cacheDisplay`, which (unlike ImageRenderer) draws AppKit-backed
 /// controls and scroll containers. The pane is laid out tall and the empty space below its content is cropped off.
 ///
-/// - `--section <name>`: one pane (reviews, prs, assigned, snooze, general, ai) to `<file.png>`. Without it every pane is
+/// - `--section <name>`: one pane (reviews, prs, assigned, snooze, general, ai, agents; `--agents-off`: Address off) to `<file.png>`. Without it every pane is
 ///   drawn, to `<file>-<pane>.png`.
 /// - `--window`: the whole window (sidebar and pane) at its default size instead of the pane alone.
 /// - `--load-error`: with the "could not be read" notice. `--changed`: non-default values (dependent controls
@@ -46,7 +46,14 @@ enum SettingsRenderer {
             settings.ai.model = "sonnet"
             settings.timeline.ownActivity = .hidden
             settings.timeline.eventOrder = .oldestFirst
+            settings.agents.codexEnabled = false
+            settings.agents.fullTextSearch = true
+            settings.agents.prompt = "Triage the following notification(s) and suggest actions.\nKeep it short; propose a fix when CI fails."
+            settings.agents.terminalApp = "com.googlecode.iterm2"
+            settings.agents.folders = [.init(repo: "acme/web", path: "/Users/you/code/acme/web"),
+                                       .init(repo: "acme/api", path: "/Users/you/code/acme/api")]
         }
+        if args.contains("--agents-off") { settings.agents.addressEnabled = false }
         // --settings <path>: read that file (never written: rendering changes nothing), to show the path line or its notice.
         // --codex: the Codex provider, with a fixed model list (as `codex debug models` gives it) and one picked.
         if args.contains("--codex") {
@@ -59,6 +66,10 @@ enum SettingsRenderer {
         // Renders never run a CLI: a fixed Codex list.
         controller.models = ModelLists(codex: [AIModelChoice(value: "gpt-6.3-astra", name: "GPT-6.3-Astra"),
                                                AIModelChoice(value: "gpt-6-luna", name: "GPT-6-Luna")])
+        // Agents pane: fixed answers, nothing is looked up or shown (Claude installed, Codex not; Terminal and iTerm).
+        controller.agentInstalled = { $0 == .claude }
+        controller.terminalApps = [("com.apple.Terminal", "Terminal"), ("com.googlecode.iterm2", "iTerm")]
+        controller.chooseFolder = { _ in nil }
         controller.hotKey = HotKeyController(registrar: InertHotKeyRegistrar(fails: args.contains("--hotkey-failed")))
         controller.hotKey.apply(controller.settings.shortcuts.togglePanel)
         controller.previewRecording = args.contains("--recording") || args.contains("--hotkey-rejected")

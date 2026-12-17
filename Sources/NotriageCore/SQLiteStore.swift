@@ -18,9 +18,9 @@ public struct SQLiteError: Error, CustomStringConvertible, LocalizedError {
 /// Dates are stored as REAL seconds since 1970-01-01 UTC (`timeIntervalSince1970`). This round-trips whole-second
 /// dates (what Codable ISO 8601 produces) exactly, and finer dates to well under a microsecond.
 ///
-/// Schema version is kept in `PRAGMA user_version` (currently 1). A file with a newer version is refused.
+/// Schema version is kept in `PRAGMA user_version` (currently 2: version 2 added the sent_to_agent columns). A file with a newer version is refused.
 public final class SQLiteStore: StateStore {
-    public static let schemaVersion: Int32 = 1
+    public static let schemaVersion: Int32 = 2
     private var db: OpaquePointer?
 
     /// ~/Library/Application Support/Notriage/state.sqlite
@@ -71,10 +71,19 @@ public final class SQLiteStore: StateStore {
                 COMMIT;
                 """)
         }
+        if version < 2 {
+            try exec("""
+                BEGIN;
+                ALTER TABLE item_state ADD COLUMN sent_to_agent TEXT;
+                ALTER TABLE item_state ADD COLUMN sent_to_agent_at REAL;
+                PRAGMA user_version = 2;
+                COMMIT;
+                """)
+        }
     }
 
     public func get(_ key: String) throws -> ItemState? {
-        let stmt = try prepare("SELECT key, snoozed_until, snoozed_at, checks_when_snoozed, done_at, last_seen_at FROM item_state WHERE key = ?")
+        let stmt = try prepare("SELECT key, snoozed_until, snoozed_at, checks_when_snoozed, done_at, last_seen_at, sent_to_agent, sent_to_agent_at FROM item_state WHERE key = ?")
         defer { sqlite3_finalize(stmt) }
         try bind(stmt, 1, key)
         let rc = sqlite3_step(stmt)
@@ -85,8 +94,9 @@ public final class SQLiteStore: StateStore {
 
     public func put(_ state: ItemState) throws {
         let stmt = try prepare("""
-            INSERT OR REPLACE INTO item_state (key, snoozed_until, snoozed_at, checks_when_snoozed, done_at, last_seen_at)
-            VALUES (?, ?, ?, ?, ?, ?)
+            INSERT OR REPLACE INTO item_state (key, snoozed_until, snoozed_at, checks_when_snoozed, done_at, last_seen_at,
+                                              sent_to_agent, sent_to_agent_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             """)
         defer { sqlite3_finalize(stmt) }
         try bind(stmt, 1, state.key)
@@ -95,12 +105,14 @@ public final class SQLiteStore: StateStore {
         try bind(stmt, 4, state.checksWhenSnoozed?.rawValue)
         try bind(stmt, 5, state.doneAt)
         try bind(stmt, 6, state.lastSeenAt)
+        try bind(stmt, 7, state.sentToAgent?.rawValue)
+        try bind(stmt, 8, state.sentToAgentAt)
         let rc = sqlite3_step(stmt)
         guard rc == SQLITE_DONE else { throw error("put", rc) }
     }
 
     public func all() throws -> [String: ItemState] {
-        let stmt = try prepare("SELECT key, snoozed_until, snoozed_at, checks_when_snoozed, done_at, last_seen_at FROM item_state")
+        let stmt = try prepare("SELECT key, snoozed_until, snoozed_at, checks_when_snoozed, done_at, last_seen_at, sent_to_agent, sent_to_agent_at FROM item_state")
         defer { sqlite3_finalize(stmt) }
         var result: [String: ItemState] = [:]
         while true {
@@ -123,8 +135,11 @@ public final class SQLiteStore: StateStore {
             guard let c = CheckState(rawValue: s) else { throw SQLiteError(operation: "read row", code: -1, message: "unknown checks_when_snoozed value '\(s)'") }
             checks = c
         }
+        // An unknown provider (written by a newer version) reads as no mark rather than failing the whole row.
+        let provider = sqlite3_column_text(stmt, 6).flatMap { AgentProvider(rawValue: String(cString: $0)) }
         return ItemState(key: String(cString: keyText), snoozedUntil: date(stmt, 1), snoozedAt: date(stmt, 2),
-                         checksWhenSnoozed: checks, doneAt: date(stmt, 4), lastSeenAt: date(stmt, 5))
+                         checksWhenSnoozed: checks, doneAt: date(stmt, 4), lastSeenAt: date(stmt, 5),
+                         sentToAgent: provider, sentToAgentAt: provider == nil ? nil : date(stmt, 7))
     }
 
     private func date(_ stmt: OpaquePointer, _ col: Int32) -> Date? {

@@ -3,7 +3,7 @@ import NotriageCore
 
 /// The panes of the settings window, in sidebar order.
 enum SettingsPane: String, CaseIterable, Identifiable {
-    case reviews, prs, assigned, snooze, general, ai
+    case reviews, prs, assigned, snooze, general, ai, agents
     var id: String { rawValue }
 
     var title: String {
@@ -14,6 +14,7 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         case .snooze: return "Snooze & Done"
         case .general: return "General"
         case .ai: return "AI"
+        case .agents: return "Agents"
         }
     }
 
@@ -25,6 +26,7 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         case .snooze: return "moon.zzz"
         case .general: return "gearshape"
         case .ai: return "sparkles"
+        case .agents: return "terminal"
         }
     }
 }
@@ -82,6 +84,7 @@ struct SettingsPaneView: View {
                 DoneSection(c: controller)
             case .general: GeneralSection(c: controller)
             case .ai: AISection(c: controller)
+            case .agents: AgentsSection(c: controller)
             }
         }
         .formStyle(.grouped)
@@ -550,5 +553,137 @@ private struct AISection: View {
 
     private var choices: [AIModelChoice] {
         SettingsUI.modelChoices(for: c.settings.ai.provider, listed: c.models.listed(for: c.settings.ai.provider))
+    }
+}
+
+// MARK: - Agents
+
+/// "Address": handing an entry to a Claude Code or Codex thread.
+private struct AgentsSection: View {
+    let c: SettingsController
+
+    var body: some View {
+        let a = c.settings.agents
+        let on = SettingsUI.agentOptionsEnabled(a)
+        Section {
+            ToggleRow("Address with an agent", "One step left of Done hands an entry to a Claude Code or Codex thread; "
+                      + "one more step copies it for an agent, to paste anywhere.",
+                      c.binding(\.agents.addressEnabled))
+            ToggleRow("Claude Code", SettingsUI.agentProviderDetail(.claude, installed: c.agentInstalled(.claude)),
+                      c.binding(\.agents.claudeEnabled))
+                .disabled(!on)
+            ToggleRow("Codex", SettingsUI.agentProviderDetail(.codex, installed: c.agentInstalled(.codex)),
+                      c.binding(\.agents.codexEnabled))
+                .disabled(!on)
+            ToggleRow("Search full conversation text", "Off: the search matches thread titles and folders only.",
+                      c.binding(\.agents.fullTextSearch))
+                .disabled(!on)
+            Picker(selection: c.binding(\.agents.terminalApp)) {
+                ForEach(SettingsUI.terminalChoices(stored: a.terminalApp, available: c.terminalApps), id: \.name) { choice in
+                    Text(choice.name).tag(choice.id)
+                }
+            } label: {
+                Text("Terminal app").foregroundStyle(on ? .primary : .tertiary)
+                Text("Runs the agent. System default: the app that opens .command files.").foregroundStyle(on ? .secondary : .tertiary)
+            }
+            .disabled(!on)
+            Picker(selection: c.binding(\.agents.resumeIn)) {
+                ForEach(Settings.Agents.ResumePlace.allCases, id: \.self) { place in
+                    Text(SettingsUI.resumePlaceName(place)).tag(place)
+                }
+            } label: {
+                Text("Resume threads in").foregroundStyle(on ? .primary : .tertiary)
+                Text("A Claude thread started in the Claude app can reopen there; the message is copied for you to paste. "
+                     + "New threads always start in the terminal.").foregroundStyle(on ? .secondary : .tertiary)
+            }
+            .disabled(!on)
+        } header: {
+            HeaderWithNote(title: "Address", note: "The agent opens in a terminal window with the entry already sent to it "
+                           + "(or in the Claude app, see Resume threads in). "
+                           + "The entry stays in the inbox, marked as sent, until you mark it done.")
+        }
+        Section {
+            TextEditor(text: prompt)
+                .font(.body)
+                .scrollContentBackground(.hidden)
+                .frame(minHeight: 64)
+            HStack {
+                Text("Sent first, followed by each entry and its activity.").font(.callout).foregroundStyle(.secondary)
+                Spacer()
+                Button("Reset") { c.update { $0.agents.prompt = Settings.Agents.defaultPrompt } }
+                    .disabled(a.prompt == Settings.Agents.defaultPrompt)
+            }
+        } header: {
+            Text("Prompt")
+        }
+        .disabled(!on)
+        Section {
+            if a.folders.isEmpty {
+                Text("None yet.").foregroundStyle(.secondary)
+            }
+            ForEach(Array(a.folders.enumerated()), id: \.offset) { i, _ in
+                RepoFolderRow(c: c, index: i)
+            }
+            HStack {
+                Button {
+                    c.update { $0.agents.folders.append(Settings.RepoFolder(repo: "", path: "")) }
+                } label: {
+                    Label("Add Repository", systemImage: "plus")
+                }
+                Spacer()
+            }
+        } header: {
+            HeaderWithNote(title: "Repository folders",
+                           note: "New threads start in the repository\u{2019}s folder. Picking a new thread for a repository "
+                           + "not listed asks for its folder and adds it here.")
+        }
+        .disabled(!on)
+    }
+
+    /// Saved a moment after typing stops.
+    private var prompt: Binding<String> {
+        Binding(get: { c.settings.agents.prompt },
+                set: { v in c.update(debounce: .milliseconds(600)) { $0.agents.prompt = v } })
+    }
+}
+
+/// One repository and its folder: the name (editable), the folder, Choose… and remove.
+private struct RepoFolderRow: View {
+    let c: SettingsController
+    let index: Int
+
+    private var folders: [Settings.RepoFolder] { c.settings.agents.folders }
+
+    var body: some View {
+        let f = folders.indices.contains(index) ? folders[index] : Settings.RepoFolder(repo: "", path: "")
+        HStack(spacing: 8) {
+            TextField("Repository", text: repo, prompt: Text("owner/name"))
+                .labelsHidden()
+                .textFieldStyle(.roundedBorder)
+                .frame(width: 170)
+            Text(f.path.isEmpty ? "No folder" : shortFolder(f.path))
+                .foregroundStyle(.secondary)
+                .lineLimit(1).truncationMode(.middle)
+                .help(f.path)
+            Spacer(minLength: 8)
+            Button("Choose\u{2026}") {
+                guard let path = c.chooseFolder(f.repo.isEmpty ? "the repository" : f.repo) else { return }
+                c.update { s in if s.agents.folders.indices.contains(index) { s.agents.folders[index].path = path } }
+            }
+            Button {
+                c.update { s in if s.agents.folders.indices.contains(index) { s.agents.folders.remove(at: index) } }
+            } label: { Image(systemName: "minus.circle") }
+                .buttonStyle(.borderless)
+                .help("Remove")
+        }
+    }
+
+    private var repo: Binding<String> {
+        Binding(get: { folders.indices.contains(index) ? folders[index].repo : "" },
+                set: { v in
+                    c.update(debounce: .milliseconds(600)) { s in
+                        if s.agents.folders.indices.contains(index) { s.agents.folders[index].repo = v.trimmingCharacters(in: .whitespaces) }
+                    }
+                })
     }
 }

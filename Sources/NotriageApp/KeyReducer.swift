@@ -54,6 +54,12 @@ enum Effect: Equatable {
     /// The set-aside row acted on as a whole: every set-aside entry (display order) snoozed to one option, or done.
     case snoozeSetAside([String], Int)
     case doneSetAside([String])
+    /// "Address with agent": the entries (one card, or every set-aside entry from its row) go to the thread picker.
+    /// An array so that a multi-selection can use the same path.
+    case address([String])
+    /// "Copy for agent": the hand-off message for the entries goes to the pasteboard; nothing is marked. An array like
+    /// `address`.
+    case copy([String])
     /// A set-aside entry back to its tab.
     case returnToTab(String)
     case undo
@@ -95,12 +101,15 @@ struct UIState: Equatable {
     /// The set-aside row's key on the slide axis (drag, offsets, frames). Never an entry key.
     static let setAsideHeaderKey = "§set-aside"
     /// Where the selected entry's card stands on its one horizontal axis:
-    /// -1 = done pending (card nudged left, "Done" in the gap on its right), 0 = at rest,
+    /// n < 0 = the n-th step left of rest pending (`LeftStep`, see `NavContext.leftActions`): -1 done (card nudged left,
+    /// "Done" in the gap on its right), then address and copy when they exist, each one step further, 0 = at rest,
     /// n > 0 = snooze in progress with the n-th option as the pick (card nudged right, option labels on its left).
     var slide = 0
     /// The snooze pick, 0 when no snooze is in progress (also while done is pending).
     var snoozeStep: Int { max(0, slide) }
-    var isDonePending: Bool { slide < 0 }
+    var isDonePending: Bool { slide == -1 }
+    /// The left step pending (done, address, copy), nil at rest or snoozing.
+    func leftStep(_ ctx: NavContext) -> LeftStep? { SlideAxis.leftStep(at: slide, ctx.leftActions) }
     /// Entries whose earlier events are shown.
     var expanded: Set<String> = []
     /// The set-aside row is expanded into its one-line rows.
@@ -123,6 +132,14 @@ struct NavContext: Equatable {
     var startHere: [String] = []
     /// Set-aside entry keys in display order; the row at the bottom of every tab.
     var setAside: [String] = []
+    /// "Address with agent" is a step left of done (on in settings, with a provider available).
+    var addressAvailable = false
+    /// "Copy for agent" is a step left of address (or of done without a provider): Address on in settings.
+    var copyAvailable = false
+    /// The steps left of rest, nearest first.
+    var leftActions: [LeftStep] { LeftStep.available(address: addressAvailable, copy: copyAvailable) }
+    /// How many steps left of rest exist.
+    var leftSteps: Int { leftActions.count }
     func keys(_ tab: TriageTab) -> [String] { entries[tab] ?? [] }
 
     /// Everything the arrows move through on `tab`, top to bottom.
@@ -167,11 +184,12 @@ enum KeyReducer {
             s.slide = 0
             s.selected = ctx.keys(s.tab).first
         case .right:
-            // ... done <- rest -> option 1 -> option 2 ...: from done pending, Right goes back to rest.
-            if s.slideTarget != nil { s.slide = s.slide < 0 ? 0 : min(ctx.optionCount, s.slide + 1) }
+            // copy <- address <- done <- rest -> option 1 -> option 2 ...: Right goes one step back towards rest, then on.
+            if s.slideTarget != nil { s.slide = s.slide < 0 ? s.slide + 1 : min(ctx.optionCount, s.slide + 1) }
         case .left:
-            // From a snooze, one option back (the first option goes back to rest); from rest, done pending.
-            if s.slide > 0 { s.slide -= 1 } else if s.slideTarget != nil { s.slide = -1 }
+            // From a snooze, one option back (the first option goes back to rest); from rest, done pending; from done,
+            // address pending, then copy (those that exist).
+            if s.slide > 0 { s.slide -= 1 } else if s.slideTarget != nil { s.slide = max(-ctx.leftSteps, s.slide - 1) }
         case .escape:
             if s.slide != 0 { s.slide = 0 } else { return (s, .close) }
         case .enter:
@@ -180,12 +198,22 @@ enum KeyReducer {
             case .setAsideHeader?:
                 // Mid-slide, Enter confirms it for every set-aside entry; at rest it expands or collapses the section.
                 if s.slide > 0 { return (removingAllSetAside(s), .snoozeSetAside(ctx.setAside, s.slide - 1)) }
-                if s.slide < 0 { return (removingAllSetAside(s), .doneSetAside(ctx.setAside)) }
+                switch s.leftStep(ctx) {
+                case .address?: s.slide = 0; return (s, .address(ctx.setAside))
+                case .copy?: s.slide = 0; return (s, .copy(ctx.setAside))
+                case .done?: return (removingAllSetAside(s), .doneSetAside(ctx.setAside))
+                case nil: break
+                }
                 s.setAsideOpen.toggle(); return (s, nil)
             case .setAside(let k)?:
                 // A set-aside card confirms its slide like an entry; the focus then moves along the set-aside list.
                 if s.slide > 0 { return (removingSetAside(s, k, ctx), .snooze(k, s.slide - 1)) }
-                if s.slide < 0 { return (removingSetAside(s, k, ctx), .done(k)) }
+                switch s.leftStep(ctx) {
+                case .address?: s.slide = 0; return (s, .address([k]))
+                case .copy?: s.slide = 0; return (s, .copy([k]))
+                case .done?: return (removingSetAside(s, k, ctx), .done(k))
+                case nil: break
+                }
                 return (s, .open(k))
             default: break
             }
@@ -194,7 +222,13 @@ enum KeyReducer {
                 let option = s.slide - 1
                 return (removing(s, at: index, keys), .snooze(sel, option))
             }
-            if s.slide < 0 { return (removing(s, at: index, keys), .done(sel)) }
+            // Address and copy: the entry stays in the inbox (and selected); the card goes back to rest.
+            switch s.leftStep(ctx) {
+            case .address?: s.slide = 0; return (s, .address([sel]))
+            case .copy?: s.slide = 0; return (s, .copy([sel]))
+            case .done?: return (removing(s, at: index, keys), .done(sel))
+            case nil: break
+            }
             return (s, .open(sel))
         case .delete:
             if case .setAside(let k)? = s.focus { return (removingSetAside(s, k, ctx), .done(k)) }
@@ -307,10 +341,12 @@ enum KeyReducer {
     }
 
     /// A pointer drag or trackpad swipe let go with the card at slide position `slide` (see `SlideAxis`):
-    /// a snooze step confirms that snooze, done pending marks done, rest does nothing. The same path as Enter.
+    /// a snooze step confirms that snooze, done pending marks done, address pending opens the picker, copy pending copies,
+    /// rest does nothing.
+    /// The same path as Enter.
     static func release(_ state: UIState, at slide: Int, _ ctx: NavContext) -> (UIState, Effect?) {
         var s = normalized(state, ctx)
-        s.slide = max(-1, min(ctx.optionCount, slide))
+        s.slide = max(-ctx.leftSteps, min(ctx.optionCount, slide))
         guard s.slide != 0 else { return (s, nil) }
         return reduce(s, .enter, ctx)
     }

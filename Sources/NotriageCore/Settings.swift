@@ -15,13 +15,14 @@ public struct Settings: Codable, Equatable, Sendable {
     public var ai = AI()
     public var timeline = Timeline()
     public var shortcuts = Shortcuts()
+    public var agents = Agents()
 
     public init(rules: Rules = .init(), wake: Wake = .init(), done: Done = .init(), snooze: Snooze = .init(),
                 sync: Sync = .init(), notifications: Notifications = .init(), ai: AI = .init(), timeline: Timeline = .init(),
-                shortcuts: Shortcuts = .init()) {
+                shortcuts: Shortcuts = .init(), agents: Agents = .init()) {
         self.rules = rules; self.wake = wake; self.done = done; self.snooze = snooze
         self.sync = sync; self.notifications = notifications; self.ai = ai; self.timeline = timeline
-        self.shortcuts = shortcuts
+        self.shortcuts = shortcuts; self.agents = agents
     }
 
     public init(from decoder: Decoder) throws {
@@ -36,6 +37,7 @@ public struct Settings: Codable, Equatable, Sendable {
         ai = try c.value(.ai, d.ai)
         timeline = try c.value(.timeline, d.timeline)
         shortcuts = try c.value(.shortcuts, d.shortcuts)
+        agents = try c.value(.agents, d.agents)
     }
 
     private enum Defaults { static let value = Settings() }
@@ -278,6 +280,83 @@ public struct Settings: Codable, Equatable, Sendable {
             setAsideUnimportant = try c.value(.setAsideUnimportant, d.setAsideUnimportant)
             bannerText = try c.value(.bannerText, d.bannerText)
             setupPromptDismissed = try c.value(.setupPromptDismissed, d.setupPromptDismissed)
+        }
+    }
+}
+
+extension Settings {
+    // MARK: Agents ("Address": hand an entry to a Claude Code or Codex thread)
+
+    /// One repository and the local folder its new agent threads start in.
+    public struct RepoFolder: Codable, Equatable, Sendable {
+        /// "owner/name", compared case-insensitively.
+        public var repo: String
+        /// Absolute path.
+        public var path: String
+        public init(repo: String, path: String) { self.repo = repo; self.path = path }
+    }
+
+    public struct Agents: Codable, Equatable, Sendable {
+        public static let defaultPrompt = "Triage the following notification(s) and suggest actions"
+
+        /// The Address step exists on the slide axis (one step left of Done).
+        public var addressEnabled = true
+        public var claudeEnabled = true
+        public var codexEnabled = true
+        /// Sent first, before the entries.
+        public var prompt = Agents.defaultPrompt
+        /// The picker's search also looks into the conversation text (off: titles and folders only).
+        public var fullTextSearch = false
+        /// Where new threads for a repository start.
+        public var folders: [RepoFolder] = []
+        /// The app that runs the launch script, as a bundle id; nil = whatever opens .command files.
+        public var terminalApp: String? = nil
+        /// Where an existing thread resumes: where it was created (a Claude desktop-app thread in the Claude app), or
+        /// always in the terminal. New threads always start in the terminal.
+        public var resumeIn = ResumePlace.whereCreated
+
+        public enum ResumePlace: String, Codable, CaseIterable, Sendable {
+            case whereCreated = "where-created"
+            case terminal
+        }
+
+        public init() {}
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            let d = Agents()
+            addressEnabled = try c.value(.addressEnabled, d.addressEnabled)
+            claudeEnabled = try c.value(.claudeEnabled, d.claudeEnabled)
+            codexEnabled = try c.value(.codexEnabled, d.codexEnabled)
+            prompt = try c.value(.prompt, d.prompt)
+            fullTextSearch = try c.value(.fullTextSearch, d.fullTextSearch)
+            folders = try c.value(.folders, d.folders)
+            terminalApp = try c.decodeIfPresent(String.self, forKey: .terminalApp)
+            // An unknown value (from a newer version) falls back to the default rather than failing the whole file.
+            resumeIn = (try? c.decodeIfPresent(String.self, forKey: .resumeIn)).flatMap { $0.flatMap(ResumePlace.init(rawValue:)) } ?? d.resumeIn
+        }
+
+        /// Existing threads resume where they were created.
+        public var resumesWhereCreated: Bool { resumeIn == .whereCreated }
+
+        /// The providers switched on, in a fixed order (Claude, then Codex).
+        public var enabledProviders: [AgentProvider] {
+            AgentProvider.allCases.filter { $0 == .claude ? claudeEnabled : codexEnabled }
+        }
+
+        /// The folder mapped to `repo` (case-insensitive), nil when none or empty.
+        public func folder(for repo: String) -> String? {
+            let r = repo.lowercased()
+            return folders.first { $0.repo.lowercased() == r && !$0.path.isEmpty }?.path
+        }
+
+        /// Maps `repo` to `path`, replacing an existing mapping of the same repository.
+        public mutating func setFolder(_ path: String, for repo: String) {
+            if let i = folders.firstIndex(where: { $0.repo.lowercased() == repo.lowercased() }) {
+                folders[i].path = path
+            } else {
+                folders.append(RepoFolder(repo: repo, path: path))
+            }
         }
     }
 }

@@ -18,8 +18,20 @@ public struct ItemState: Codable, Equatable, Sendable {
     public var doneAt: Date?
     /// When the user last had this entry in front of them; the timeline shows what is newer.
     public var lastSeenAt: Date?
-    public init(key: String, snoozedUntil: Date? = nil, snoozedAt: Date? = nil, checksWhenSnoozed: CheckState? = nil, doneAt: Date? = nil, lastSeenAt: Date? = nil) {
+    /// The entry was handed to a coding-agent thread ("Address"); cleared when it is marked done.
+    public var sentToAgent: AgentProvider?
+    public var sentToAgentAt: Date?
+    public init(key: String, snoozedUntil: Date? = nil, snoozedAt: Date? = nil, checksWhenSnoozed: CheckState? = nil, doneAt: Date? = nil, lastSeenAt: Date? = nil,
+                sentToAgent: AgentProvider? = nil, sentToAgentAt: Date? = nil) {
         self.key = key; self.snoozedUntil = snoozedUntil; self.snoozedAt = snoozedAt; self.checksWhenSnoozed = checksWhenSnoozed; self.doneAt = doneAt; self.lastSeenAt = lastSeenAt
+        self.sentToAgent = sentToAgent; self.sentToAgentAt = sentToAgentAt
+    }
+
+    /// Marked done now: the done time set and the "sent to agent" mark cleared.
+    public mutating func markDone(at date: Date) {
+        doneAt = date
+        sentToAgent = nil
+        sentToAgentAt = nil
     }
 }
 

@@ -50,6 +50,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var contentHeight: CGFloat = 300
     private var swipe = SwipeTracker()
     private var swipeKey: String?
+    /// A dialog of ours is up (the folder chooser of "Address"): losing key focus to it does not close the panel.
+    private var holdPanelOpen = false
     /// Banners for new review requests and direct mentions (never in demo mode; inert without an app bundle).
     let notifier: Notifier
     /// The notification centre, when running from the app bundle (live mode only).
@@ -107,10 +109,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // "Dismiss" on the AI setup line goes through the settings controller, so it is saved like any other change.
         model.editSettings = { [weak self] mutate in self?.settings.update(mutate) }
         model.onCountChange = { [weak self] n in self?.updateStatus(count: n) }
+        setUpAgents()
         setUpHotKey(registrar: CarbonHotKeyRegistrar())
         if let error = settings.loadError { NSLog("Notriage: settings.json could not be read: %@. Using defaults.", error) }
         model.refresh()
         scheduleRefreshTimer()
+    }
+
+    /// "Address": live services in the app (demo: its fixed threads and a recording launcher, but the real folder
+    /// chooser). The folder chooser keeps the panel open while it is up and gives it the keyboard back after.
+    private func setUpAgents() {
+        var services = isDemo ? model.agents : AgentServices.live()
+        // The demo copies for real when asked (Copy for agent is the person's own action).
+        if isDemo { services.chooseFolder = AgentFolderPanel.choose; services.pasteboard = SystemPasteboard() }
+        let choose = services.chooseFolder
+        services.chooseFolder = { [weak self] repo in
+            self?.holdPanelOpen = true
+            defer {
+                self?.holdPanelOpen = false
+                if let panel = self?.panel, panel.isVisible { panel.makeKeyAndOrderFront(nil) }
+            }
+            return choose(repo)
+        }
+        model.agents = services
     }
 
     func applicationWillTerminate(_ notification: Notification) { settings.flush() }
@@ -250,6 +271,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func handleScroll(_ event: NSEvent) -> Bool {
         // Plain mouse wheels (no phases, no precise deltas) are never ours.
         guard event.hasPreciseScrollingDeltas, !(event.phase.isEmpty && event.momentumPhase.isEmpty) else { return false }
+        // The thread picker covers the list: its own list scrolls, no card moves.
+        if model.picker != nil && swipeKey == nil { return false }
         let phase: SwipeTracker.Phase
         switch event.phase {
         case .began: phase = .began
@@ -352,12 +375,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             openSettings()
             return true
         }
+        if model.picker != nil { return handlePickerKey(event) }
         guard let action = KeyAction.from(keyCode: event.keyCode, characters: event.charactersIgnoringModifiers,
                                           command: flags.contains(.command), control: flags.contains(.control),
                                           option: flags.contains(.option), shift: flags.contains(.shift)) else {
             if flags.contains(.command), event.charactersIgnoringModifiers == "w" { closePanel(); return true }
             return false
         }
+        model.handle(action)
+        return true
+    }
+
+    /// While the thread picker is open: the arrows, Enter and Esc drive it; editing shortcuts go to its search field
+    /// (an accessory app has no Edit menu to route them); everything else is typed into the field.
+    private func handlePickerKey(_ event: NSEvent) -> Bool {
+        let flags = event.modifierFlags
+        let cmd = flags.contains(.command)
+        if cmd, !flags.contains(.option), !flags.contains(.control) {
+            let edits: [String: Selector] = ["v": #selector(NSText.paste(_:)), "c": #selector(NSText.copy(_:)),
+                                             "x": #selector(NSText.cut(_:)), "a": #selector(NSText.selectAll(_:)),
+                                             "z": Selector(("undo:"))]
+            if let ch = event.charactersIgnoringModifiers?.lowercased() {
+                if ch == "w" { closePanel(); return true }
+                if let action = edits[ch] { return NSApp.sendAction(action, to: nil, from: nil) }
+            }
+        }
+        guard let action = PickerKeys.from(keyCode: event.keyCode, command: cmd, control: flags.contains(.control),
+                                           option: flags.contains(.option)) else { return false }
         model.handle(action)
         return true
     }
@@ -395,7 +439,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         model.panelDidClose()
     }
 
-    func windowDidResignKey(_ notification: Notification) { closePanel() }
+    func windowDidResignKey(_ notification: Notification) {
+        if holdPanelOpen { return }
+        closePanel()
+    }
 
     private func fit(height: CGFloat) {
         guard height > 0, abs(height - contentHeight) > 0.5 else { return }

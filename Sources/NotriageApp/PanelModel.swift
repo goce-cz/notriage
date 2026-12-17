@@ -175,6 +175,13 @@ final class PanelModel {
         var position: CGFloat { base + translation }
     }
     private(set) var drag: Drag?
+    /// "Address": the thread picker over the list, while open.
+    private(set) var picker: AgentPicker?
+    /// Listing threads, launching the agent, choosing a folder. The app sets the live ones (`AppDelegate.setUpAgents`);
+    /// until then fakes, so demo, renders and the self check never list real threads or open a terminal.
+    @ObservationIgnored var agents: AgentServices = .fake() { didSet { refreshAgentAvailability() } }
+    /// Providers switched on in settings whose CLI is installed (checked when the panel opens).
+    private(set) var agentProviders: [AgentProvider] = []
     /// Entry frames in the window (SwiftUI global space), for finding the entry under a trackpad swipe.
     @ObservationIgnored var entryFrames: [String: CGRect] = [:]
     /// When a link in a comment was last opened (system uptime), so a double click on a link does not also open the entry.
@@ -428,8 +435,22 @@ final class PanelModel {
         for e in entries(ui.tab) where hasHidden(e.key) { collapsible.insert(e.key) }
         if ui.setAsideOpen { for a in setAside where hasHidden(a.key) { collapsible.insert(a.key) } }
         return NavContext(entries: visible.mapValues { $0.map(\.key) }, optionCount: options.count, collapsible: collapsible,
-                          startHere: startHere.map(\.target), setAside: setAside.map(\.key))
+                          startHere: startHere.map(\.target), setAside: setAside.map(\.key), addressAvailable: addressAvailable,
+                          copyAvailable: copyAvailable)
     }
+
+    /// "Address with agent" is a step on the slide axis: on in settings, with a provider available.
+    var addressAvailable: Bool { settings.agents.addressEnabled && !agentProviders.isEmpty }
+    /// "Copy for agent" is a step on the slide axis whenever Address is on in settings (it needs no agent CLI).
+    var copyAvailable: Bool { settings.agents.addressEnabled }
+    /// The steps left of rest on the slide axis, nearest first: done, address and copy (those available).
+    var leftActions: [LeftStep] { LeftStep.available(address: addressAvailable, copy: copyAvailable) }
+    var leftSteps: Int { leftActions.count }
+    /// The left step the focused card (or the set-aside row) is at, nil at rest or snoozing.
+    var pendingLeftStep: LeftStep? { SlideAxis.leftStep(at: ui.slide, leftActions) }
+
+    /// The provider an entry was last handed to, until it is marked done.
+    func agentMark(_ key: String) -> AgentProvider? { states[key]?.sentToAgent }
 
     /// The set-aside row has the focus (it slides and takes ⌫ for every set-aside entry).
     var setAsideRowFocused: Bool { ui.focus == .setAsideHeader && !setAside.isEmpty }
@@ -686,7 +707,17 @@ final class PanelModel {
         guard new != settings else { return [] }
         let before = Set(visible.values.flatMap { $0.map(\.key) })
         let snoozeChanged = new.snooze != settings.snooze
+        let agentsChanged = new.agents != settings.agents
+        let stepsBefore = leftActions
         settings = new
+        if agentsChanged {
+            refreshAgentAvailability()
+            // The steps beyond done changed (Address switched, a provider gone): a card past done goes back to rest.
+            if leftActions != stepsBefore {
+                if ui.slide < -1 { ui.slide = 0 }
+                if drag != nil { drag = nil; if ui.slide < 0 { ui.slide = 0 } }
+            }
+        }
         if !new.ai.isEnabled { ui.setAsideOpen = false }
         if snoozeChanged {
             if isOpen { options = makeOptions(clock(), settings.snooze) }
@@ -707,6 +738,7 @@ final class PanelModel {
 
     func panelDidOpen() {
         isOpen = true
+        refreshAgentAvailability()
         options = makeOptions(clock(), settings.snooze)
         if entries(ui.tab).isEmpty, let first = TriageTab.allCases.first(where: { !entries($0).isEmpty }) { ui.tab = first }
         ui = KeyReducer.normalized(ui, navContext)
@@ -718,6 +750,7 @@ final class PanelModel {
     func panelDidClose() {
         guard isOpen else { return }
         isOpen = false
+        closePicker()
         ui.slide = 0
         drag = nil
         ui.expanded = []
@@ -728,6 +761,17 @@ final class PanelModel {
     // MARK: - Input
 
     func handle(_ key: KeyAction) {
+        // The picker takes the arrows, Enter and Esc while it is open (the rest goes to its search field).
+        if let picker {
+            switch key {
+            case .up: picker.move(-1)
+            case .down: picker.move(1)
+            case .enter: picker.pickSelected()
+            case .escape: closePicker()
+            default: break
+            }
+            return
+        }
         // Any key during a drag puts the card back to rest; Esc does only that (it does not also close the panel).
         if let d = drag, !d.cancelled {
             cancelDrag()
@@ -788,7 +832,9 @@ final class PanelModel {
 
     /// The card's horizontal offset as drawn: following the drag, else at the keyboard's slide position.
     func cardOffset(_ key: String) -> CGFloat {
-        if let d = drag, d.key == key, !d.cancelled { return SlideAxis.visualOffset(forOffset: d.position, optionCount: options.count) }
+        if let d = drag, d.key == key, !d.cancelled {
+            return SlideAxis.visualOffset(forOffset: d.position, optionCount: options.count, leftSteps: leftSteps)
+        }
         return ui.slideTarget == key ? SlideAxis.offset(forSlide: ui.slide) : 0
     }
 
@@ -798,6 +844,7 @@ final class PanelModel {
     /// A horizontal drag started on an entry of the active tab, an expanded set-aside entry or the set-aside row
     /// (`UIState.setAsideHeaderKey`, expanded or not): it becomes the selection; the card starts where it stands.
     func dragBegan(_ key: String) {
+        guard picker == nil else { return }   // the picker covers the list
         if entries(ui.tab).contains(where: { $0.key == key }) {
             select(key)
         } else if ui.setAsideOpen, setAside.contains(where: { $0.key == key }) {
@@ -815,7 +862,7 @@ final class PanelModel {
         guard var d = drag, d.key == key, !d.cancelled, ui.slideTarget == key else { return }
         d.translation = translation
         drag = d
-        let s = SlideAxis.slide(forOffset: d.position, optionCount: options.count)
+        let s = SlideAxis.slide(forOffset: d.position, optionCount: options.count, leftSteps: leftSteps)
         if s != ui.slide { ui.slide = s }
         if s != 0 { toast = nil }
     }
@@ -825,7 +872,7 @@ final class PanelModel {
         guard let d = drag, d.key == key else { return }
         drag = nil
         guard !d.cancelled, ui.slideTarget == key else { return }
-        let s = SlideAxis.slide(forOffset: d.base + translation, optionCount: options.count)
+        let s = SlideAxis.slide(forOffset: d.base + translation, optionCount: options.count, leftSteps: leftSteps)
         let before = KeyReducer.normalized(ui, navContext)
         let (next, effect) = KeyReducer.release(ui, at: s, navContext)
         ui = next
@@ -850,6 +897,7 @@ final class PanelModel {
     /// there. When it is gone, opens `tab` (or leaves the tab as is when that is empty). True when the entry was found.
     @discardableResult
     func focusEntry(_ key: String?, tab: TriageTab) -> Bool {
+        if picker != nil { closePicker() }
         if let d = drag, !d.cancelled { cancelDrag() }
         ui.slide = 0
         if let key {
@@ -880,6 +928,7 @@ final class PanelModel {
     /// The menu bar item's "Mark Tab Done" / "Mark Everything Done": the same path as the keys.
     /// With the panel closed, the tab acted on is the one the panel would open on.
     func markDone(allTabs: Bool) {
+        if picker != nil { closePicker() }
         if !isOpen, entries(ui.tab).isEmpty, let first = TriageTab.allCases.first(where: { !entries($0).isEmpty }) {
             ui.tab = first
             ui = KeyReducer.normalized(ui, navContext)
@@ -887,7 +936,7 @@ final class PanelModel {
         handle(allTabs ? .doneAll : .doneTab)
     }
 
-    /// A click on a label in the gap: a snooze option (n > 0) or "Done" (-1); confirms it.
+    /// A click on a label in the gap: a snooze option (n > 0), or a left step ("Done", "Address", "Copy"); confirms it.
     func pickSlide(_ slide: Int) {
         if let d = drag, !d.cancelled { cancelDrag() }
         ui.slide = slide
@@ -902,7 +951,7 @@ final class PanelModel {
             if let e = entry(key) { onOpenURL(e.url) }
         case .done(let key):
             var s = remember(key)
-            s.doneAt = now
+            s.markDone(at: now)
             dropOverrules([key])
             write(s)
             recompute()
@@ -913,7 +962,7 @@ final class PanelModel {
             undoStack.append(UndoStep(states: previous, tab: before.tab, selected: before.selected))
             dropOverrules(Set(keys))
             for var s in previous {
-                s.doneAt = now
+                s.markDone(at: now)
                 write(s)
             }
             recompute()
@@ -923,7 +972,7 @@ final class PanelModel {
             let previous = rememberSetAsideRow(keys, before: before)
             dropOverrules(Set(keys))
             for var s in previous {
-                s.doneAt = now
+                s.markDone(at: now)
                 write(s)
             }
             recompute()
@@ -979,9 +1028,146 @@ final class PanelModel {
                 ui.selected = key
             }
             show(step.states.count > 1 ? "\(step.states.count) restored" : "Restored", canUndo: false)
+        case .address(let keys):
+            openPicker(keys)
+        case .copy(let keys):
+            copyForAgent(keys)
         case .close:
             onClose()
         }
+    }
+
+    // MARK: - Address (hand entries to a coding-agent thread)
+
+    /// Which providers can be offered: switched on in settings and installed.
+    func refreshAgentAvailability() {
+        let installed = agents.isInstalled
+        agentProviders = settings.agents.enabledProviders.filter(installed)
+    }
+
+    /// The entries of `keys` that are shown, each with its full fetched timeline.
+    private func handoffEntries(_ keys: [String]) -> [HandoffEntry] {
+        keys.compactMap(entry).map { HandoffEntry(entry: $0, timeline: data?.timelines[$0.key] ?? []) }
+    }
+
+    /// The message a hand-off of `entries` sends (prompt from settings).
+    func handoffMessage(_ entries: [HandoffEntry]) -> String {
+        agentHandoffMessage(prompt: settings.agents.prompt, entries: entries.map { ($0.entry, $0.timeline) })
+    }
+
+    /// "Copy for agent": the hand-off message for `keys` on the pasteboard, a toast; nothing marked, the panel stays.
+    /// Takes an array so a multi-selection can use it.
+    func copyForAgent(_ keys: [String]) {
+        if let d = drag, !d.cancelled { cancelDrag() }
+        let list = handoffEntries(keys)
+        ui.slide = 0
+        guard !list.isEmpty, copyAvailable else { return }
+        agents.pasteboard.setString(handoffMessage(list))
+        show(Self.copyToast(count: list.count), canUndo: false)
+    }
+
+    /// "Copied for agent", "Copied 5 updates for agent".
+    static func copyToast(count: Int) -> String { count == 1 ? "Copied for agent" : "Copied \(updates(count)) for agent" }
+    /// After a thread was opened in the Claude app, with the message on the pasteboard.
+    static let desktopCopiedToast = "Opened in Claude, message copied, paste it there"
+
+    /// Opens the thread picker for `keys` (entries shown in the panel). Takes an array so a multi-selection can use it.
+    func openPicker(_ keys: [String]) {
+        if let d = drag, !d.cancelled { cancelDrag() }
+        let list = keys.compactMap(entry)
+        guard !list.isEmpty, addressAvailable else { return }
+        picker?.cancel()
+        let repos = Self.uniqueRepos(list)
+        let folders = repos.compactMap { settings.agents.folder(for: $0) }
+        let subject = list.count == 1 ? list[0].title : Self.updates(list.count)
+        let p = AgentPicker(keys: list.map(\.key), subject: subject, providers: agentProviders, matchFolders: folders,
+                            matchLabel: Self.matchLabel(repos.filter { settings.agents.folder(for: $0) != nil }), fullText: settings.agents.fullTextSearch,
+                            resumeWhereCreated: settings.agents.resumesWhereCreated, services: agents)
+        p.onPick = { [unowned self] row in self.pickAgentRow(row) }
+        ui.slide = 0
+        toast = nil
+        picker = p
+        p.start()
+    }
+
+    /// Esc in the picker (or the panel closed): the picker goes, the card is at rest.
+    func closePicker() {
+        picker?.cancel()
+        picker = nil
+        ui.slide = 0
+    }
+
+    /// The picker's header over threads in the entries' folders: "acme/web", "acme/web, acme/api", "3 repositories".
+    static func matchLabel(_ mapped: [String]) -> String {
+        mapped.count <= 2 ? mapped.joined(separator: ", ") : "\(mapped.count) repositories"
+    }
+
+    /// Repositories of `entries`, in order, each once (lowercased as keys are).
+    static func uniqueRepos(_ entries: [Entry]) -> [String] {
+        var seen = Set<String>()
+        return entries.map { $0.repo.lowercased() }.filter { seen.insert($0).inserted }
+    }
+
+    /// The folder a new thread for `entries` starts in: the first mapped repository's; with none, asked for (and saved
+    /// as the mapping when the entries share one repository). nil when the question was cancelled.
+    private func newThreadFolder(_ entries: [Entry]) -> String? {
+        let repos = Self.uniqueRepos(entries)
+        if let f = repos.lazy.compactMap({ self.settings.agents.folder(for: $0) }).first { return f }
+        guard let repo = repos.first, let chosen = agents.chooseFolder(repo), !chosen.isEmpty else { return nil }
+        if repos.count == 1 { editSettings { $0.agents.setFolder(chosen, for: repo) } }
+        return chosen
+    }
+
+    /// A row was picked: build the hand-off, start the agent, mark the entries and close the picker and the panel.
+    /// A Claude thread created in the Claude app (with "Resume threads in: where they were created") opens there instead
+    /// of a terminal; the message goes to the pasteboard (`claudeDesktopTakesMessage`), a toast says so and the panel
+    /// stays open for it.
+    func pickAgentRow(_ row: AgentPicker.Row) {
+        guard let p = picker else { return }
+        let list = p.keys.compactMap(entry)
+        guard !list.isEmpty else { closePicker(); return }
+        let target: AgentTarget
+        switch row {
+        case .header: return
+        case .thread(let t): target = .existing(t)
+        case .new(let provider):
+            // Cancelled folder question: the picker stays open.
+            guard let folder = newThreadFolder(list) else { return }
+            target = .new(provider: provider, cwd: folder)
+        }
+        let provider: AgentProvider
+        switch target {
+        case .existing(let t): provider = t.provider
+        case .new(let pr, _): provider = pr
+        }
+        let route = agentRoute(target: target, resumeWhereCreated: settings.agents.resumesWhereCreated)
+        let request = AgentHandoffRequest(
+            target: target, prompt: settings.agents.prompt,
+            entries: handoffEntries(list.map(\.key)),
+            terminalApp: TerminalApps.effective(settings.agents.terminalApp, available: agents.terminalApps()),
+            route: route)
+        let copyMessage = route == .desktopApp && !claudeDesktopTakesMessage
+        do {
+            try agents.launcher.launch(request) { [weak self] reason in
+                // A desktop open that failed after it started (the CLI said no): the message is still on the pasteboard.
+                self?.show("Could not open in \(provider.displayName): \(reason)", canUndo: false)
+            }
+        } catch {
+            NSLog("Notriage: hand-off failed: %@", String(describing: error))
+            closePicker()
+            show("Could not \(route == .desktopApp ? "open" : "start") \(provider.displayName): \(error)", canUndo: false)
+            return
+        }
+        if copyMessage { agents.pasteboard.setString(handoffMessage(request.entries)) }
+        let now = clock()
+        for e in list {
+            var s = states[e.key] ?? ItemState(key: e.key)
+            s.sentToAgent = provider
+            s.sentToAgentAt = now
+            write(s)
+        }
+        closePicker()
+        if copyMessage { show(Self.desktopCopiedToast, canUndo: false) } else { onClose() }
     }
 
     // MARK: - Helpers

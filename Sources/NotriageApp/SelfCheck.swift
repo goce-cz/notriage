@@ -30,6 +30,7 @@ enum SelfCheck {
         hotKeyChecks()
         aiChecks()
         notifierChecks()
+        agentChecks()
         print(failures == 0 ? "selfcheck: all \(checks) passed" : "selfcheck: \(failures) failed")
         return failures == 0
     }
@@ -253,7 +254,8 @@ enum SelfCheck {
         m.handle(.right)
         m.dragBegan(first); m.dragChanged(first, translation: 24)
         check(m.ui.slide == 2, "drag from option 1 by one step: option 2")
-        m.dragEnded(first, translation: -100)
+        // (far enough for done, short of address one step further)
+        m.dragEnded(first, translation: -70)
         check(m.states[first]?.doneAt == DemoData.now, "dragged from option 1 back past rest to done: done")
         m.handle(.undo)
         check(same(m.states, start), "undo")

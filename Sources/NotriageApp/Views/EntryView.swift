@@ -14,18 +14,23 @@ struct EntrySlot: View {
     let offset: CGFloat
     let isDragging: Bool
     let optionLabels: [String]
+    /// The steps left of rest, nearest first (done, then address and copy when they exist).
+    var leftSteps: [LeftStep] = [.done]
     /// The model's reason for setting this entry aside (set-aside cards only; see `EntryRow.aiNote`).
     var aiNote: String?
+    /// The provider the entry was handed to ("Sent to agent"), until it is marked done.
+    var agentMark: AgentProvider?
     var onToggleEarlier: () -> Void = {}
-    /// A click on a label in the gap: an option (n > 0) or Done (-1).
+    /// A click on a label in the gap: an option (n > 0) or a left step (n < 0: Done, Address, Copy).
     var onPickSlide: (Int) -> Void = { _ in }
     var onTap: (_ clickCount: Int) -> Void = { _ in }
     var drag = SlideDragHandlers()
 
     var body: some View {
-        SlideSlot(slide: slide, offset: offset, isDragging: isDragging, optionLabels: optionLabels,
+        SlideSlot(slide: slide, offset: offset, isDragging: isDragging, optionLabels: optionLabels, leftSteps: leftSteps,
                   onPickSlide: onPickSlide, onTap: onTap, drag: drag) {
-            EntryRow(entry: entry, timeline: timeline, format: format, isSelected: isSelected, aiNote: aiNote, onToggleEarlier: onToggleEarlier)
+            EntryRow(entry: entry, timeline: timeline, format: format, isSelected: isSelected, aiNote: aiNote, agentMark: agentMark,
+                     onToggleEarlier: onToggleEarlier)
         }
     }
 }
@@ -33,7 +38,8 @@ struct EntrySlot: View {
 /// Anything that moves on the slide axis (see `SlideAxis`): an entry card, or the set-aside row (which acts on every
 /// set-aside entry). Snoozing, the content slides right and the option labels stand written vertically in the gap on
 /// its left, the one next to it being the pick; done pending, it slides left and "Done" stands in the gap on its
-/// right. A drag moves it with the pointer through the same states.
+/// right; address pending, one step further, with "Address with agent" next to it and "Done" beyond; copy pending, one
+/// more, with "Copy for agent" next to it. A drag moves it with the pointer through the same states.
 struct SlideSlot<Content: View>: View {
     /// Slide position (0 unless focused).
     let slide: Int
@@ -41,9 +47,11 @@ struct SlideSlot<Content: View>: View {
     let offset: CGFloat
     let isDragging: Bool
     let optionLabels: [String]
+    /// The steps left of rest, nearest first.
+    var leftSteps: [LeftStep] = [.done]
     /// Space above the labels, from the slot's top edge.
     var labelTop: CGFloat = 6
-    /// A click on a label in the gap: an option (n > 0) or Done (-1).
+    /// A click on a label in the gap: an option (n > 0) or a left step (n < 0).
     var onPickSlide: (Int) -> Void = { _ in }
     var onTap: (_ clickCount: Int) -> Void = { _ in }
     var drag = SlideDragHandlers()
@@ -61,7 +69,7 @@ struct SlideSlot<Content: View>: View {
                     .transition(.opacity)
             }
             if slide < 0 {
-                DoneLabel(onPick: { onPickSlide(-1) })
+                LeftLabels(steps: leftSteps, step: -slide, onPick: onPickSlide)
                     .padding(.trailing, 10).padding(.top, labelTop)
                     .frame(maxWidth: .infinity, maxHeight: 0, alignment: .topTrailing)
                     .transition(.opacity)
@@ -138,21 +146,105 @@ struct SnoozeLabels: View {
     }
 }
 
+/// The left side of the gap, read from the card outwards: the steps reached, the furthest ("Copy for agent", "Address
+/// with agent") next to the card, "Done" at the far edge. The one next to the card is the pick; passed ones are quieter.
+struct LeftLabels: View {
+    /// The steps that exist, nearest first.
+    var steps: [LeftStep] = [.done]
+    /// How many steps left: 1 done pending, 2 the next, …
+    let step: Int
+    var onPick: (Int) -> Void = { _ in }
+
+    var body: some View {
+        HStack(spacing: 0) {
+            ForEach(Array(steps.prefix(step).enumerated()).reversed(), id: \.offset) { i, s in
+                let isPick = i + 1 == step
+                let pick = { onPick(-(i + 1)) }
+                switch s {
+                case .done: DoneLabel(isPick: isPick, onPick: pick)
+                case .address: AddressLabel(isPick: isPick, onPick: pick)
+                case .copy: CopyLabel(isPick: isPick, onPick: pick)
+                }
+            }
+        }
+    }
+}
+
 /// The done side of the gap: "Done" with a check, in the ready (green) tone, written vertically like the options.
 struct DoneLabel: View {
+    /// The card stops here (else the card went on to Address and Done is a passed step, drawn quieter).
+    var isPick = true
     var onPick: () -> Void = {}
     @Environment(\.palette) private var p
 
     var body: some View {
         // The check stays upright above the turned word (turned, it would read as a chevron).
         VStack(spacing: 2) {
-            Image(systemName: "checkmark").font(.system(size: 10, weight: .bold)).foregroundStyle(p.green)
+            Image(systemName: "checkmark").font(.system(size: 10, weight: .bold)).foregroundStyle(isPick ? p.green : p.t2)
                 .frame(width: Metrics.snoozeLabelWidth, height: 14)
-            VerticalLabel(text: "Done", weight: .semibold, color: p.green)
+            VerticalLabel(text: "Done", weight: isPick ? .semibold : .regular, color: isPick ? p.green : p.t2)
         }
         .frame(height: VerticalLabel.length, alignment: .top)
         .contentShape(Rectangle())
         .onTapGesture(perform: onPick)
+    }
+}
+
+/// One step beyond done: hand the entry to a coding-agent thread. Accent tone, written vertically like the others.
+struct AddressLabel: View {
+    static let text = "Address with agent"
+    /// The card stops here (else it went on to Copy and this is a passed step, drawn quieter).
+    var isPick = true
+    var onPick: () -> Void = {}
+    @Environment(\.palette) private var p
+
+    var body: some View {
+        VStack(spacing: 2) {
+            // At 13 pt with a 1.4-pt line the star matches the size and weight of the bold check and the copy glyph
+            // above the other labels.
+            SparkleMark(size: 13, lineWidth: 1.4).foregroundStyle(isPick ? p.acc : p.t2)
+                .frame(width: Metrics.snoozeLabelWidth, height: 14)
+            VerticalLabel(text: Self.text, weight: isPick ? .semibold : .regular, color: isPick ? p.acc : p.t2)
+        }
+        .frame(height: VerticalLabel.length, alignment: .top)
+        .contentShape(Rectangle())
+        .onTapGesture(perform: onPick)
+    }
+}
+
+/// The step beyond address (or beyond done without an agent installed): the hand-off message to the pasteboard.
+struct CopyLabel: View {
+    static let text = "Copy for agent"
+    var isPick = true
+    var onPick: () -> Void = {}
+    @Environment(\.palette) private var p
+
+    var body: some View {
+        VStack(spacing: 2) {
+            Image(systemName: "doc.on.doc").font(.system(size: 10, weight: .semibold)).foregroundStyle(isPick ? p.acc : p.t2)
+                .frame(width: Metrics.snoozeLabelWidth, height: 14)
+            VerticalLabel(text: Self.text, weight: isPick ? .semibold : .regular, color: isPick ? p.acc : p.t2)
+        }
+        .frame(height: VerticalLabel.length, alignment: .top)
+        .contentShape(Rectangle())
+        .onTapGesture(perform: onPick)
+    }
+}
+
+/// "Sent to agent · Claude": a small muted mark under the reason line of an entry handed to an agent.
+struct AgentMarkLine: View {
+    let provider: AgentProvider
+    @Environment(\.palette) private var p
+
+    static func text(_ provider: AgentProvider) -> String { "Sent to agent · \(provider.displayName)" }
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 5) {
+            SparkleMark(size: 11)
+            Text(Self.text(provider)).font(.system(size: 12))
+        }
+        .foregroundStyle(p.t2)
+        .padding(.top, 2)
     }
 }
 
@@ -182,6 +274,8 @@ struct EntryRow: View {
     let isSelected: Bool
     /// Why the model set this entry aside: one small muted line under the reason line, marked AI. nil or empty: no line.
     var aiNote: String?
+    /// The provider the entry was handed to: one small muted line under the reason line.
+    var agentMark: AgentProvider?
     var onToggleEarlier: () -> Void = {}
     @Environment(\.palette) private var p
 
@@ -197,6 +291,7 @@ struct EntryRow: View {
                 }
                 Text("\(entry.reason) · \(entry.ref)").font(.system(size: 13)).foregroundStyle(p.t2)
                     .fixedSize(horizontal: false, vertical: true)
+                if let agentMark { AgentMarkLine(provider: agentMark) }
                 if let aiNote, !aiNote.isEmpty {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         AIMark()

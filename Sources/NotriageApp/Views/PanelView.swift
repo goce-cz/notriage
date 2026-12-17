@@ -20,6 +20,36 @@ struct PanelView: View {
     var body: some View {
         let p = Palette.forScheme(scheme)
         VStack(spacing: 0) {
+            ZStack(alignment: .top) {
+                content
+                // "Address": the thread picker covers the list (the panel grows to fit it when the list is short).
+                if let picker = model.picker {
+                    AgentPickerView(picker: picker, now: model.now, interactive: scrolls)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                        .background(p.bg)
+                }
+            }
+            .frame(minHeight: model.picker == nil ? nil : Self.pickerHeight, alignment: .top)
+            BottomBar(model: model)
+        }
+        .frame(width: Metrics.panelWidth)
+        .background(p.bg)
+        .clipShape(RoundedRectangle(cornerRadius: Metrics.panelRadius))
+        .overlay(RoundedRectangle(cornerRadius: Metrics.panelRadius).strokeBorder(p.line, lineWidth: 1))
+        .overlay(alignment: .bottom) { ToastView(model: model).padding(.bottom, 54) }
+        .font(.system(size: 14))
+        .environment(\.palette, p)
+        .fixedSize(horizontal: false, vertical: true)
+        .background(GeometryReader { g in Color.clear.preference(key: PanelHeightKey.self, value: g.size.height) })
+        .onPreferenceChange(PanelHeightKey.self) { onHeightChange($0) }
+    }
+
+    /// Height the picker needs: its header, search row and list.
+    static let pickerHeight: CGFloat = AgentPickerView.listHeight + 100
+
+    /// "Start here", the tabs, the list and the error line.
+    @ViewBuilder private var content: some View {
+        VStack(spacing: 0) {
             StartHereBlock(model: model, animated: scrolls)
             TabBar(model: model)
             if scrolls {
@@ -39,18 +69,7 @@ struct PanelView: View {
                 list
             }
             if let error = model.errorText { ErrorLine(text: error) }
-            BottomBar(model: model)
         }
-        .frame(width: Metrics.panelWidth)
-        .background(p.bg)
-        .clipShape(RoundedRectangle(cornerRadius: Metrics.panelRadius))
-        .overlay(RoundedRectangle(cornerRadius: Metrics.panelRadius).strokeBorder(p.line, lineWidth: 1))
-        .overlay(alignment: .bottom) { ToastView(model: model).padding(.bottom, 54) }
-        .font(.system(size: 14))
-        .environment(\.palette, p)
-        .fixedSize(horizontal: false, vertical: true)
-        .background(GeometryReader { g in Color.clear.preference(key: PanelHeightKey.self, value: g.size.height) })
-        .onPreferenceChange(PanelHeightKey.self) { onHeightChange($0) }
     }
 
     /// The list row a focus scrolls to (the "Start here" lines sit above the list).
@@ -105,7 +124,7 @@ struct PanelEntrySlot: View {
         let aside = setAside != nil
         EntrySlot(entry: entry, timeline: model.timeline(for: entry), format: format,
                   isSelected: model.ui.card == key, slide: model.slide(of: key), offset: model.cardOffset(key),
-                  isDragging: model.isDragging(key), optionLabels: model.optionLabels, aiNote: setAside,
+                  isDragging: model.isDragging(key), optionLabels: model.optionLabels, leftSteps: model.leftActions, aiNote: setAside, agentMark: model.agentMark(key),
                   onToggleEarlier: { select(key, aside); model.handle(.space) },
                   onPickSlide: { model.pickSlide($0) },
                   onTap: { clicks in
@@ -253,9 +272,29 @@ struct BottomBar: View {
 
     @ViewBuilder private func left(showOpen: Bool) -> some View {
         let ui = model.ui
+        if let picker = model.picker {
+            hint("↑↓", "Move", .down)
+            hint("↵", picker.selectedRow.map { picker.route(for: $0) } == .desktopApp ? "Open in Claude app" : "Send", .enter)
+        } else {
+            entryHints(ui, showOpen: showOpen)
+        }
+    }
+
+    @ViewBuilder private func entryHints(_ ui: UIState, showOpen: Bool) -> some View {
         // On the set-aside row the slide acts on every set-aside entry: the hints say "all".
         let all = ui.focus == .setAsideHeader ? " all" : ""
-        if ui.isDonePending {
+        let step = model.pendingLeftStep
+        // The next step further left, when there is one: "← Address", "← Copy".
+        let further = SlideAxis.leftStep(at: ui.slide - 1, model.leftActions).map { $0 == .address ? "Address" : ($0 == .copy ? "Copy" : "Done") }
+        if step == .copy {
+            hint("→", "Back", .right)
+            hint("↵", (all.isEmpty ? "Copy" : "Copy all") + " for agent", .enter)
+        } else if step == .address {
+            if let further { hint("←", further, .left) }
+            hint("→", "Back", .right)
+            hint("↵", (all.isEmpty ? "Address" : "Address all") + " with agent", .enter)
+        } else if step == .done {
+            if let further { hint("←", further, .left) }
             hint("→", "Back", .right)
             hint("↵", "Done" + all, .enter)
         } else if ui.snoozeStep > 0, model.options.indices.contains(ui.snoozeStep - 1) {
@@ -286,7 +325,7 @@ struct BottomBar: View {
     }
 
     @ViewBuilder private func right(showNextTab: Bool) -> some View {
-        if model.ui.slide != 0 { hint("esc", "Cancel", .escape) } else if showNextTab { hint("⇥", "Next tab", .nextTab) }
+        if model.picker != nil || model.ui.slide != 0 { hint("esc", "Cancel", .escape) } else if showNextTab { hint("⇥", "Next tab", .nextTab) }
     }
 
     private func hint(_ key: String, _ label: String, _ action: KeyAction) -> some View {

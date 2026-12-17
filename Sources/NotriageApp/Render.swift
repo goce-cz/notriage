@@ -10,6 +10,13 @@ import NotriageCore
 /// running ("Summarising…"), `--ai-busy` a newer generation running with the earlier lines shown, `--ai-error` a failure whose
 /// fix is in settings (not signed in: Configure and Retry), `--ai-error-generic` another failure (Retry only); with
 /// `--no-start-here` the error line stands alone.
+/// Address (hand an entry to an agent thread; demo threads, nothing is launched): `[--address-pending] [--picker]
+/// [--picker-query <text>] [--picker-down N] [--sent N] [--no-agents]`. `--address-pending`: the selected card (or the
+/// set-aside row with `--set-aside`) two steps left. `--picker`: Enter there, the thread picker open; `--picker-query` types
+/// into its search, `--picker-down` moves the selection. `--sent N`: the N-th entry of the tab handed to the newest demo
+/// thread, so its "Sent to agent" mark shows. `--no-agents`: Address off in settings (the slide axis as before it).
+/// `--copy-pending`: the selected card (or the set-aside row) at "Copy for agent", the last step left. `--no-providers`:
+/// no agent CLI installed (Copy right after Done). The demo's newest Claude thread was created in the Claude app.
 /// Renders the panel with demo data (or live data with --live) offscreen to a PNG (2x), so the look can be checked without a screen.
 @MainActor
 enum Renderer {
@@ -39,6 +46,8 @@ enum Renderer {
             var settings = DemoData.aiSettings
             if args.contains("--ai-off") { settings.ai.provider = .off }
             if args.contains("--ai-setup-dismissed") { settings.ai.setupPromptDismissed = true }
+            if args.contains("--no-agents") { settings.agents.addressEnabled = false }
+            if args.contains("--resume-terminal") { settings.agents.resumeIn = .terminal }
             // --own collapsed|full|hidden: how your own events show in timelines (default: collapsed).
             if let name = value("--own") {
                 guard let mode = Settings.OwnActivity(rawValue: name.lowercased()) else {
@@ -68,6 +77,7 @@ enum Renderer {
             }
             if args.contains("--ai-busy") || args.contains("--ai-generating") { source = UncachedInsightsSource(base: DemoInsightsSource()) }
             model = DemoData.makeModel(settings: settings, insights: source)
+            if args.contains("--no-providers") { model.agents = .fake(installed: []) }
             model.startGeneration = { _, _ in }   // renders never run anything in the background
             model.insightsDebounce = 0
             // --syncing: before the first load; --sync-failed: the first load failed.
@@ -107,6 +117,22 @@ enum Renderer {
             for _ in 0..<abs(n) { model.handle(n < 0 ? .left : .right) }
         }
         if args.contains("--done-pending") { model.handle(.left) }
+        // Address: never lists real threads or launches anything (the demo model has fake agent services).
+        if let n = value("--sent").flatMap(Int.init) {
+            let keys = model.entries(model.ui.tab).map(\.key)
+            if keys.indices.contains(n - 1) {
+                model.openPicker([keys[n - 1]])
+                if let row = model.picker?.rows.first(where: { if case .thread = $0 { return true }; return false }) {
+                    model.pickAgentRow(row)
+                }
+            }
+        }
+        if args.contains("--address-pending") || args.contains("--picker") { model.handle(.left); model.handle(.left) }
+        // --copy-pending: the card at "Copy for agent" (the last step left).
+        if args.contains("--copy-pending") { for _ in 0..<model.leftSteps { model.handle(.left) } }
+        if args.contains("--picker") { model.handle(.enter) }
+        if let q = value("--picker-query") { model.picker?.setQuery(q) }
+        if let n = value("--picker-down").flatMap(Int.init) { for _ in 0..<max(0, n) { model.handle(.down) } }
         // --drag DX: the selected entry (or the set-aside row, with --set-aside) mid-drag, the pointer DX points from
         // where it started (negative: left). --set-aside --snoozing N: the row mid-snooze for every set-aside entry.
         if let dx = value("--drag").flatMap(Double.init), let key = model.ui.slideTarget {
@@ -154,14 +180,40 @@ extension DemoData {
                                      overrules: OverruleStore = InMemoryOverruleStore()) -> PanelModel {
         let store = InMemoryStore()
         for s in states { try? store.put(s) }
-        return PanelModel(source: DemoDataSource(), store: store, hide: demoHide, settings: settings, clock: { now },
-                          insights: insights, overrules: overrules)
+        let model = PanelModel(source: DemoDataSource(), store: store, hide: demoHide, settings: settings, clock: { now },
+                               insights: insights, overrules: overrules)
+        // Demo threads and a launcher that only records: the demo never lists real threads or opens a terminal.
+        model.agents = .fake()
+        return model
     }
 
     /// The demo behaves as if a provider were chosen (its settings live in memory).
     static var aiSettings: Settings {
         var s = Settings()
         s.ai.provider = .claudeCLI
+        s.agents.folders = [Settings.RepoFolder(repo: "acme/web", path: agentHome + "/code/acme/web")]
         return s
+    }
+
+    /// The demo's home folder for agent threads.
+    static let agentHome = "/Users/you"
+
+    /// Agent threads for the demo's picker, newest first by design.
+    static var agentThreads: [AgentThread] {
+        func t(_ p: AgentProvider, _ id: String, _ title: String, _ cwd: String, _ minutesAgo: Double,
+               _ origin: AgentThreadOrigin = .cli) -> AgentThread {
+            AgentThread(provider: p, sessionID: id, title: title, cwd: agentHome + cwd, updatedAt: now.addingTimeInterval(-minutesAgo * 60),
+                        file: URL(fileURLWithPath: "/dev/null"), origin: origin)
+        }
+        // The newest Claude thread was created in the Claude app (it reopens there), the rest in a terminal.
+        return [
+            t(.claude, "c1", "Checkout form: move validation into server actions", "/code/acme/web", 25, .desktop),
+            t(.codex, "x1", "Rate limiter for token refresh", "/code/acme/api", 70),
+            t(.claude, "c2", "Fix flaky date-picker test on CI", "/code/acme/web", 190),
+            t(.claude, "c3", "Postgres 17 upgrade plan for staging", "/code/acme/infra", 60 * 22),
+            t(.codex, "x2", "Storybook upgrade, broken stories", "/code/acme/web/packages/ui", 60 * 30),
+            t(.claude, "c4", "Invoice worker queues", "/code/acme/api", 60 * 24 * 3),
+            t(.codex, "x3", "Docs: data retention defaults", "/code/acme/docs", 60 * 24 * 9),
+        ]
     }
 }

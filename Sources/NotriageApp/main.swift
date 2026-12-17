@@ -9,6 +9,7 @@ import AppKit
 //                            instead of the app's own defaults (NOTRIAGE_DEFAULTS_SUITE does the same; the flag wins)
 //   NotriageApp --render <file.png> [--live] [--tab name] [--dark|--light] [--snoozing N] [--done-pending] [--drag DX] [--select N] [--expand] [--toast text]
 //                            draw the panel with demo data to a PNG and exit
+//                            Address: [--address-pending] [--picker] [--picker-query text] [--picker-down N] [--sent N] [--no-agents]
 //   NotriageApp --render-settings <file.png> [--section name] [--dark|--light] [--window] [--load-error] [--changed]
 //                            [--recording] [--hotkey-rejected] [--hotkey-failed] [--hotkey-none]
 //                            draw the settings window's panes to PNGs and exit (see SettingsRender.swift)

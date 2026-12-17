@@ -210,7 +210,7 @@ struct SetAsideSection: View {
             // The row slides like an entry card (snooze or done for every set-aside entry), expanded or not.
             let key = UIState.setAsideHeaderKey
             SlideSlot(slide: model.slide(of: key), offset: model.cardOffset(key), isDragging: model.isDragging(key),
-                      optionLabels: model.optionLabels, labelTop: 1,
+                      optionLabels: model.optionLabels, leftSteps: model.leftActions, labelTop: 1,
                       onPickSlide: { model.pickSlide($0) },
                       onTap: { _ in model.toggleSetAside() },
                       drag: SlideDragHandlers(began: { model.dragBegan(key) },
