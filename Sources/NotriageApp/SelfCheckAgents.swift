@@ -123,9 +123,10 @@ extension SelfCheck {
         check(p.selectedRow == .thread(inRepo[0]), "picker: down skips headers")
         m.handle(.up); m.handle(.up); m.handle(.up)
         check(p.selection == 0, "picker: up stops at the top")
-        // typing filters (the New rows stay)
+        // typing filters; the New rows move below the matches, so Enter takes the best match
         p.setQuery("postgres")
-        check(p.rows == [.new(.claude), .new(.codex), .thread(DemoData.agentThreads[3])] && p.selection == 0, "picker: search filters threads")
+        check(p.rows == [.thread(DemoData.agentThreads[3]), .new(.claude), .new(.codex)] && p.selection == 0, "picker: search filters threads")
+        check(p.selectedRow == .thread(DemoData.agentThreads[3]), "picker: the best match is selected while searching")
         p.setQuery("checkout server")
         check(p.rows.filter { if case .thread = $0 { return true }; return false }.count == 1, "picker: every word must match")
         p.setQuery("zzzz")

@@ -70,8 +70,12 @@ final class AgentPicker {
 
     /// What the list shows, top to bottom.
     var rows: [Row] {
-        var out = providers.map(Row.new)
-        let list = query.trimmingCharacters(in: .whitespaces).isEmpty ? (threads ?? []) : (resultsQuery == query ? results : [])
+        // Browsing: "New thread" rows first. Searching: the matches first and the "New" rows last, so Enter takes
+        // the best match; while the results for the typed text are still pending, nothing is listed.
+        let searching = !query.trimmingCharacters(in: .whitespaces).isEmpty
+        if searching && resultsQuery != query { return [] }
+        var out = searching ? [] : providers.map(Row.new)
+        let list = searching ? results : (threads ?? [])
         let matched = list.filter(isInMatchFolder)
         let rest = list.filter { !isInMatchFolder($0) }
         if !matched.isEmpty {
@@ -80,6 +84,7 @@ final class AgentPicker {
             if !rest.isEmpty { out.append(.header("Other threads")) }
         }
         out += rest.map(Row.thread)
+        if searching { out += providers.map(Row.new) }
         return out
     }
 
@@ -97,7 +102,7 @@ final class AgentPicker {
         return r.indices.contains(selection) ? r[selection] : nil
     }
 
-    /// A search with no thread found (the "New" rows stay).
+    /// A search with no thread found (only the "New" rows are listed).
     var showsNoMatches: Bool { !query.isEmpty && resultsQuery == query && results.isEmpty && !isSearching }
 
     func isInMatchFolder(_ t: AgentThread) -> Bool {
