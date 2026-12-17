@@ -133,18 +133,48 @@ struct DesktopAppNote: View {
     }
 }
 
-/// The provider's small mark: Claude a warm asterisk, Codex a code glyph.
+/// The provider's small mark: the icon of its desktop app when that is installed (read from the app at run time,
+/// nothing is bundled), else a glyph: Claude a warm asterisk, Codex a code glyph.
 struct ProviderMark: View {
     let provider: AgentProvider
     @Environment(\.palette) private var p
 
     var body: some View {
-        Image(systemName: provider == .claude ? "asterisk" : "chevron.left.forwardslash.chevron.right")
-            .font(.system(size: 10, weight: .bold))
-            .foregroundStyle(provider == .claude ? Color(hex: 0xd97757) : p.t1)
-            .frame(width: 18, height: 18)
-            .background(RoundedRectangle(cornerRadius: 5).fill(p.chip))
-            .help(provider.displayName)
+        Group {
+            if let icon = ProviderAppIcon.icon(for: provider) {
+                Image(nsImage: icon).resizable().interpolation(.high).frame(width: 18, height: 18)
+            } else {
+                Image(systemName: provider == .claude ? "asterisk" : "chevron.left.forwardslash.chevron.right")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(provider == .claude ? Color(hex: 0xd97757) : p.t1)
+                    .frame(width: 18, height: 18)
+                    .background(RoundedRectangle(cornerRadius: 5).fill(p.chip))
+            }
+        }
+        .help(provider.displayName)
+    }
+}
+
+/// The installed desktop app's icon per provider, looked up once.
+@MainActor
+enum ProviderAppIcon {
+    private static var cache: [AgentProvider: NSImage?] = [:]
+    private static let bundleIDs: [AgentProvider: [String]] = [
+        .claude: ["com.anthropic.claudefordesktop"],
+        .codex: ["com.openai.codex", "com.openai.chat"],
+    ]
+
+    static func icon(for provider: AgentProvider) -> NSImage? {
+        if let hit = cache[provider] { return hit }
+        var found: NSImage?
+        for id in bundleIDs[provider] ?? [] {
+            if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) {
+                found = NSWorkspace.shared.icon(forFile: url.path)
+                break
+            }
+        }
+        cache[provider] = found
+        return found
     }
 }
 
