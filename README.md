@@ -66,7 +66,8 @@ your visible entries to it after a sync that brought changes, and shows:
 
 - "Start here": up to three suggested next actions above the tabs; a stack of pull requests counts as one.
 - a one-sentence summary on long threads;
-- a "set aside as unimportant" row at the bottom (`R` returns an entry to its tab).
+- a "set aside as unimportant" row at the bottom of a tab, listing that tab's set-aside entries (`R` returns an entry to
+  the tab's list).
 
 The tool is run with its tools disabled, in an empty temporary folder. Results are cached, so an unchanged sync
 makes no call.

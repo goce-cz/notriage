@@ -258,7 +258,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         menu.addItem(tabDone)
         let allDone = NSMenuItem(title: "Mark Everything Done", action: #selector(markAllDoneClicked), keyEquivalent: "")
         allDone.target = self
-        allDone.isEnabled = model.totalCount + model.setAside.count > 0
+        allDone.isEnabled = model.totalCount + model.allSetAside.count > 0
         menu.addItem(allDone)
         menu.addItem(.separator())
         let prefs = NSMenuItem(title: "Settings…", action: #selector(openSettings), keyEquivalent: ",")

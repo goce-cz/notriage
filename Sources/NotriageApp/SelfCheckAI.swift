@@ -13,6 +13,8 @@ extension SelfCheck {
         aiSetAside()
         aiSetAsideCards()
         aiSetAsideRow()
+        aiSetAsideTabsReducer()
+        aiSetAsideTabs()
         aiToggles()
         aiStrip()
     }
@@ -40,7 +42,7 @@ extension SelfCheck {
 
     private static func aiReducer() {
         let ctx = NavContext(entries: [.direct: ["a", "b"], .team: ["c"], .mine: [], .assigned: [], .mention: []], optionCount: 3,
-                             collapsible: [], startHere: ["a", "c"], setAside: ["x", "y"])
+                             collapsible: [], startHere: ["a", "c"], setAside: [.direct: ["x", "y"]])
         var s = KeyReducer.normalized(UIState(), ctx)
         var e: Effect?
         check(s.selected == "a", "AI: the first entry is selected, not a line")
@@ -85,7 +87,7 @@ extension SelfCheck {
         var lastCard = s; lastCard.focus = .setAside("y"); lastCard.slide = 1
         (slid, e) = KeyReducer.reduce(lastCard, .enter, ctx); check(e == .snooze("y", 0) && slid.focus == .setAside("x"), "snooze the last card: the previous one")
         var only = UIState(); only.setAsideOpen = true; only.focus = .setAside("x"); only.slide = -1
-        let one = NavContext(entries: ctx.entries, optionCount: 3, collapsible: [], startHere: [], setAside: ["x"])
+        let one = NavContext(entries: ctx.entries, optionCount: 3, collapsible: [], startHere: [], setAside: [.direct: ["x"]])
         (slid, e) = KeyReducer.reduce(only, .enter, one); check(e == .done("x") && !slid.setAsideOpen && slid.focus == nil, "the only card goes: the section closes")
         var moving = s; moving.slide = 2
         (moving, _) = KeyReducer.reduce(moving, .down, ctx); check(moving.focus == .setAside("y") && moving.slide == 0, "down cancels the slide")
@@ -93,7 +95,7 @@ extension SelfCheck {
         (moving, _) = KeyReducer.reduce(moving, .right, ctx); check(moving.slide == 1 && moving.focus == .setAsideHeader, "right on the header: it slides too")
         (moving, _) = KeyReducer.reduce(moving, .escape, ctx); check(moving.slide == 0 && moving.setAsideOpen, "esc puts the header back")
         aiSetAsideRowReducer(ctx)
-        let expandable = NavContext(entries: ctx.entries, optionCount: 3, collapsible: ["x"], startHere: [], setAside: ["x", "y"])
+        let expandable = NavContext(entries: ctx.entries, optionCount: 3, collapsible: ["x"], startHere: [], setAside: [.direct: ["x", "y"]])
         var sp = s
         (sp, e) = KeyReducer.reduce(sp, .space, expandable); check(sp.expanded == ["x"] && sp.setAsideOpen && e == nil, "space expands a set-aside card's earlier events")
         (sp, _) = KeyReducer.reduce(sp, .space, expandable); check(sp.expanded.isEmpty && sp.setAsideOpen, "space again collapses it, the section stays open")
@@ -110,7 +112,7 @@ extension SelfCheck {
         var open = s
         open.setAsideOpen = false
         check(KeyReducer.normalized(open, ctx).focus == .setAsideHeader, "a row of a collapsed list: the set-aside row")
-        let noAside = NavContext(entries: ctx.entries, optionCount: 3, collapsible: [], startHere: [], setAside: [])
+        let noAside = NavContext(entries: ctx.entries, optionCount: 3, collapsible: [], startHere: [], setAside: [:])
         check(KeyReducer.normalized(s, noAside).selected == "a", "no set-aside entries: the first entry")
         var line = UIState(); line.focus = .summary(1)
         check(KeyReducer.normalized(line, noAside).selected == "a", "no lines: the first entry")
@@ -135,7 +137,7 @@ extension SelfCheck {
             (s, _) = KeyReducer.reduce(s, .left, ctx); check(s.slide == 2, "\(tag): left steps back")
             (s, e) = KeyReducer.reduce(s, .enter, ctx)
             check(e == .snoozeSetAside(["x", "y"], 1) && s.slide == 0 && !s.setAsideOpen && s.focus == nil, "\(tag): enter mid-slide snoozes every set-aside entry")
-            check(KeyReducer.normalized(s, NavContext(entries: ctx.entries, optionCount: 3, collapsible: [], startHere: [], setAside: [])).selected == "a",
+            check(KeyReducer.normalized(s, NavContext(entries: ctx.entries, optionCount: 3, collapsible: [], startHere: [], setAside: [:])).selected == "a",
                   "\(tag): the list gone, the focus goes to the first entry")
             (s, _) = KeyReducer.reduce(h, .left, ctx); check(s.isDonePending(ctx) && s.focus == .setAsideHeader, "\(tag): left from rest: done pending on the header")
             (s, e) = KeyReducer.reduce(s, .right, ctx); check(s.slide == 0 && e == nil, "\(tag): right from done pending: back to rest")
@@ -161,13 +163,14 @@ extension SelfCheck {
             let (m, _) = aiModel()
             var opened: [String] = []
             m.onOpenURL = { opened.append($0) }
+            m.selectTab(.mention)
             let start = m.states
             let keys = m.setAside.map(\.key)
             let counts = TriageTab.allCases.map { m.entries($0).count }
             let hk = UIState.setAsideHeaderKey
             func onRow() { m.ui.setAsideOpen = open; m.ui.focus = .setAsideHeader; m.ui.slide = 0 }
             onRow()
-            check(m.setAsideRowFocused && keys.count == 5, "\(tag): the row has the focus")
+            check(m.setAsideRowFocused && keys.count == 3, "\(tag): the row has the focus")
             // snooze all
             m.handle(.right)
             check(m.slide(of: hk) == 1 && m.cardOffset(hk) == SlideAxis.offset(forSlide: 1) && m.ui.setAsideOpen == open, "\(tag): right slides the row")
@@ -177,12 +180,12 @@ extension SelfCheck {
             m.handle(.enter)
             check(keys.allSatisfy { m.states[$0]?.snoozedUntil == pick.until && m.states[$0]?.snoozedAt == DemoData.now }, "\(tag): enter snoozes every set-aside entry")
             check(m.setAside.isEmpty && m.ui.selected == m.entries(m.ui.tab).first?.key && !m.ui.setAsideOpen, "\(tag): the row goes, the first entry is selected")
-            check(m.toast?.text == "Snoozed 5 updates until \(inSentence(pick.label))" && m.toast?.canUndo == true, "\(tag): one toast for the snooze \(m.toast?.text ?? "")")
+            check(m.toast?.text == "Snoozed 3 updates until \(inSentence(pick.label))" && m.toast?.canUndo == true, "\(tag): one toast for the snooze \(m.toast?.text ?? "")")
             check(TriageTab.allCases.map { m.entries($0).count } == counts, "\(tag): tab counts unchanged")
             m.handle(.undo)
             check(same(m.states, start) && m.setAside.map(\.key) == keys, "\(tag): one undo brings every entry back")
             check(m.ui.focus == .setAsideHeader && m.ui.setAsideOpen == open && m.ui.slide == 0 && !m.canUndo, "\(tag): undo: the row focused as it was, one step")
-            check(m.toast?.text == "5 restored", "\(tag): undo toast")
+            check(m.toast?.text == "3 restored", "\(tag): undo toast")
             // done all by sliding left to the far end (address, copy, done)
             m.handle(.left)
             check(m.pendingLeftStep == .address && m.cardOffset(hk) == SlideAxis.offset(forSlide: -1), "\(tag): left once: address pending on the row")
@@ -192,14 +195,14 @@ extension SelfCheck {
             check(m.ui.slide == 0 && same(m.states, start) && m.ui.focus == .setAsideHeader, "\(tag): esc cancels, nothing written")
             SelfCheck.leftToDone(m); m.handle(.enter)
             check(keys.allSatisfy { m.states[$0]?.doneAt == DemoData.now } && m.setAside.isEmpty, "\(tag): left, enter: all done")
-            check(m.toast?.text == "5 updates done", "\(tag): done toast \(m.toast?.text ?? "")")
+            check(m.toast?.text == "3 updates done", "\(tag): done toast \(m.toast?.text ?? "")")
             m.handle(.undo)
             check(same(m.states, start) && m.ui.focus == .setAsideHeader && m.ui.setAsideOpen == open, "\(tag): undo after the done slide")
             // backspace
             m.handle(.delete)
-            check(keys.allSatisfy { m.states[$0]?.doneAt != nil } && m.toast?.text == "5 updates done" && opened.isEmpty, "\(tag): backspace: all done")
+            check(keys.allSatisfy { m.states[$0]?.doneAt != nil } && m.toast?.text == "3 updates done" && opened.isEmpty, "\(tag): backspace: all done")
             m.handle(.undo)
-            check(same(m.states, start) && m.setAside.count == 5 && !m.canUndo, "\(tag): undo after backspace")
+            check(same(m.states, start) && m.setAside.count == 3 && !m.canUndo, "\(tag): undo after backspace")
             // drag right to the first option and let go: snooze all; drag left: all done; Esc mid-drag: nothing
             m.ui.focus = .entry(m.entries(m.ui.tab)[0].key)
             m.dragBegan(hk)
@@ -225,7 +228,7 @@ extension SelfCheck {
             m.handle(.delete)
             onRow(); m.handle(.delete)
             m.handle(.undo)
-            check(m.setAside.count == 5 && m.states[single]?.doneAt != nil, "\(tag): undo takes back the row's action first")
+            check(m.setAside.count == 3 && m.states[single]?.doneAt != nil, "\(tag): undo takes back the row's action first")
             m.handle(.undo)
             check(same(m.states, start), "\(tag): then the single done")
         }
@@ -237,6 +240,129 @@ extension SelfCheck {
         check(z.drag == nil && z.ui.slideTarget != UIState.setAsideHeaderKey, "no set-aside row: no drag on it")
     }
 
+    /// Each tab has its own set-aside row (pure): navigation, the row's actions, tab switches and jumps, everything done.
+    private static func aiSetAsideTabsReducer() {
+        let ctx = NavContext(entries: [.direct: ["a"], .team: ["c"], .mine: ["m"], .assigned: [], .mention: []], optionCount: 3,
+                             collapsible: [], startHere: ["c"], setAside: [.direct: ["x", "y"], .team: ["z"], .assigned: ["w"]])
+        check(ctx.navList(.direct, setAsideOpen: true) == [.summary(0), .entry("a"), .setAsideHeader, .setAside("x"), .setAside("y")]
+              && ctx.navList(.team, setAsideOpen: true) == [.summary(0), .entry("c"), .setAsideHeader, .setAside("z")]
+              && ctx.navList(.mine, setAsideOpen: true) == [.summary(0), .entry("m")], "set-aside tabs: the arrows meet the tab's own entries only")
+        for focus in [Focus.setAsideHeader, .setAside("y")] {
+            var s = UIState(tab: .direct); s.setAsideOpen = true; s.focus = focus; s.slide = 1
+            let (next, e) = KeyReducer.reduce(s, .nextTab, ctx)
+            check(next.tab == .team && next.selected == "c" && next.slide == 0 && !next.setAsideOpen && e == nil && KeyReducer.normalized(next, ctx) == next,
+                  "set-aside tabs: Tab from \(focus): the next tab's first entry, its row collapsed")
+            let (prev, _) = KeyReducer.reduce(s, .prevTab, ctx)
+            check(prev.tab == .mention && prev.focus == nil && KeyReducer.normalized(prev, ctx) == prev, "set-aside tabs: Shift+Tab from \(focus) to an empty tab: no focus")
+            s.slide = 0
+            let (jumped, _) = KeyReducer.reduce(s, .startHere(0), ctx)
+            check(jumped.tab == .team && jumped.selected == "c" && !jumped.setAsideOpen, "set-aside tabs: a Start here jump from \(focus)")
+            // The tab changed under the focus: never a card or row of another tab.
+            var moved = s; moved.tab = .mine
+            check(KeyReducer.normalized(moved, ctx).focus == .entry("m"), "set-aside tabs: \(focus) in a tab with none: its first entry")
+        }
+        var stale = UIState(tab: .team); stale.setAsideOpen = true; stale.focus = .setAside("x")
+        check(KeyReducer.normalized(stale, ctx).focus == .setAsideHeader, "set-aside tabs: another tab's card: this tab's row")
+        var row = UIState(tab: .assigned)
+        (row, _) = KeyReducer.reduce(row, .down, ctx)
+        check(row.focus == .setAsideHeader, "set-aside tabs: down in a tab with only set-aside entries: its row")
+        var e: Effect?
+        (_, e) = KeyReducer.reduce(row, .delete, ctx); check(e == .doneSetAside(["w"]), "set-aside tabs: backspace on the row takes the tab's own")
+        (_, e) = KeyReducer.release(row, at: 1, ctx); check(e == .snoozeSetAside(["w"], 0), "set-aside tabs: a snooze on the row takes the tab's own")
+        (row, e) = KeyReducer.reduce(row, .doneAll, ctx)
+        check(e == .doneBatch(["a", "c", "m", "x", "y", "z", "w"], allTabs: true) && row.focus == nil, "set-aside tabs: everything done takes every tab's")
+    }
+
+    /// Each tab has its own set-aside row (on the model). The demo sets aside one entry in Team, one in Assigned, three in
+    /// Mentions, none in Direct and Your PRs.
+    private static func aiSetAsideTabs() {
+        let (m, _) = aiModel()
+        let own: [TriageTab: [String]] = [.team: ["acme/web#1444"], .assigned: ["acme/api#870"],
+                                          .mention: ["acme/web#1431", "acme/infra#298", "acme/docs#205"]]
+        var badge: Int?
+        m.onCountChange = { badge = $0 }
+        let start = m.states
+        let counts = TriageTab.allCases.map { m.entries($0).count }
+        for tab in TriageTab.allCases {
+            m.selectTab(tab)
+            let keys = own[tab] ?? []
+            check(m.setAside.map(\.key) == keys && m.setAside.allSatisfy { $0.entry.tab == tab }, "set-aside tabs: \(tab) lists its own only")
+            check(m.navContext.navList(tab, setAsideOpen: false).contains(.setAsideHeader) == !keys.isEmpty, "set-aside tabs: \(tab): a row only with entries")
+            if keys.isEmpty {
+                for _ in 0..<10 { m.handle(.down) }
+                check(m.ui.selected == m.entries(tab).last?.key, "set-aside tabs: \(tab): down stops at the last entry")
+                m.toggleSetAside(); m.dragBegan(UIState.setAsideHeaderKey)
+                check(m.ui.focus != .setAsideHeader && !m.ui.setAsideOpen && m.drag == nil, "set-aside tabs: \(tab): no row to click or drag")
+            }
+        }
+        check(PanelModel.updates(m.setAside.count) == "3 updates", "set-aside tabs: Mentions counts three")
+        m.selectTab(.team)
+        check(PanelModel.updates(m.setAside.count) == "1 update", "set-aside tabs: Team counts one")
+        // bulk done and snooze: the tab's own; undone from another tab, back to the tab, expanded or collapsed as it was
+        for (open, key) in [(true, KeyAction.delete), (false, .right)] {
+            m.selectTab(.mention)
+            m.ui.setAsideOpen = open; m.ui.focus = .setAsideHeader
+            m.handle(key)
+            if key == .right { m.handle(.enter) }
+            check(m.setAside.isEmpty && m.ui.tab == .mention && m.ui.selected == m.entries(.mention).first?.key
+                  && m.allSetAside.map(\.key) == ["acme/web#1444", "acme/api#870"], "set-aside tabs: \(key) on the row leaves the other tabs' set aside")
+            check(m.states["acme/web#1444"] == start["acme/web#1444"] && m.states["acme/api#870"] == start["acme/api#870"], "set-aside tabs: \(key): nothing written for them")
+            check(TriageTab.allCases.map { m.entries($0).count } == counts && badge == m.totalCount && m.totalCount == counts.reduce(0, +), "set-aside tabs: \(key): counts unchanged")
+            m.selectTab(.mine)
+            m.handle(.undo)
+            check(same(m.states, start) && m.ui.tab == .mention && m.ui.focus == .setAsideHeader && m.ui.setAsideOpen == open && m.setAside.count == 3,
+                  "set-aside tabs: undo of \(key) from another tab goes back to the row it happened on")
+        }
+        // a single card undone from another tab
+        m.ui.setAsideOpen = true; m.ui.focus = .setAside("acme/infra#298")
+        m.handle(.delete)
+        m.selectTab(.team); m.handle(.undo)
+        check(m.ui.tab == .mention && m.ui.focus == .setAside("acme/infra#298") && m.ui.setAsideOpen, "set-aside tabs: undo of a card goes back to its tab")
+        // switching tabs while on the row or a card
+        for focus in [Focus.setAsideHeader, .setAside("acme/infra#298")] {
+            func on() { m.selectTab(.mention); m.ui.setAsideOpen = true; m.ui.focus = focus }
+            on(); m.handle(.nextTab)
+            check(m.ui.tab == .direct && m.ui.selected == m.entries(.direct).first?.key && !m.ui.setAsideOpen, "set-aside tabs: Tab from \(focus)")
+            on(); m.selectTab(.team)
+            check(m.ui.selected == m.entries(.team).first?.key && !m.ui.setAsideOpen, "set-aside tabs: a click on a tab from \(focus)")
+            on(); m.activateStartHere(1)
+            check(m.ui.tab == .mine && m.ui.selected == "acme/api#897" && !m.ui.setAsideOpen, "set-aside tabs: a Start here click from \(focus)")
+            on(); m.focusEntry("acme/api#902", tab: .direct)
+            check(m.ui.tab == .direct && m.ui.selected == "acme/api#902" && !m.ui.setAsideOpen, "set-aside tabs: a banner click from \(focus)")
+        }
+        // a jump (banner) to a set-aside entry of another tab, whatever tab the banner names
+        m.selectTab(.mine)
+        check(m.focusEntry("acme/api#870", tab: .direct) && m.ui.tab == .assigned && m.ui.focus == .setAside("acme/api#870") && m.ui.setAsideOpen,
+              "set-aside tabs: a jump to a set-aside entry opens its tab and row")
+        m.selectTab(.assigned); m.handle(.markAll)
+        check(!m.ui.marked.isEmpty && m.focusEntry("acme/api#870", tab: .assigned) && m.ui.marked.isEmpty, "set-aside tabs: a jump within the tab drops the marks")
+        // a sync moves the focused entry to another tab: the row while the tab has others, else the tab's first entry
+        var data = DemoData.panelData
+        data.snapshot.items.removeAll { $0.key == "acme/web#1444" }
+        data.snapshot.mentions.removeAll { $0.number == 298 }
+        if let i = data.snapshot.items.firstIndex(where: { $0.key == "acme/api#870" }) { data.snapshot.items[i].requestedUsers = [DemoData.viewer] }
+        let (s, _) = aiModel()
+        s.selectTab(.mention); s.ui.setAsideOpen = true; s.ui.focus = .setAside("acme/infra#298")
+        s.apply(data)
+        check(s.setAside.count == 2 && s.ui.focus == .setAsideHeader, "set-aside tabs: a sync removes the focused card: the row")
+        let (t, _) = aiModel()
+        t.selectTab(.assigned); t.ui.setAsideOpen = true; t.ui.focus = .setAside("acme/api#870")
+        t.apply(data)
+        check(t.setAside.isEmpty && t.ui.tab == .assigned && t.ui.selected == t.entries(.assigned).first?.key && !t.ui.setAsideOpen,
+              "set-aside tabs: a sync moves the tab's last one away: the first entry, no row")
+        t.selectTab(.direct)
+        check(t.setAside.map(\.key) == ["acme/api#870"], "set-aside tabs: it is in the row of its new tab")
+        // only set-aside entries left: the panel opens on a tab that shows some
+        let (o, _) = aiModel()
+        for tab in TriageTab.allCases { o.selectTab(tab); o.handle(.doneTab) }
+        o.selectTab(.mine)
+        o.panelDidClose(); o.panelDidOpen()
+        check(o.totalCount == 0 && !o.isAllClear && o.ui.tab == .team && !o.setAside.isEmpty, "set-aside tabs: only set-aside entries left: opens on their tab")
+        o.selectTab(.mine)
+        o.markDone(allTabs: true)
+        check(o.allSetAside.isEmpty && o.isAllClear, "set-aside tabs: everything done from a tab with none takes every tab's")
+    }
+
     private static func aiFlow() {
         let (m, requests) = aiModel(answer: false)
         check(requests().count == 1 && m.aiBusy && m.insights == nil && m.entries(.team).count == 7, "a load asks; nothing shown before the answer")
@@ -245,7 +371,7 @@ extension SelfCheck {
         m.select("acme/web#1482"); m.handle(.delete)
         check(requests().count == 1, "one generation at a time")
         m.receiveInsights(.success(DemoData.insights), for: r1)
-        check(m.insights != nil && !m.aiBusy && m.startHere.count == 2 && m.setAside.count == 5, "the answer applies after a done (done entry's line filtered)")
+        check(m.insights != nil && !m.aiBusy && m.startHere.count == 2 && m.allSetAside.count == 5, "the answer applies after a done (done entry's line filtered)")
         check(requests().count == 1, "a done does not ask the model again")
         m.handle(.undo)
         check(requests().count == 1 && m.startHere.count == 3, "undo: lines back at once from the held insights, no new call")
@@ -306,7 +432,8 @@ extension SelfCheck {
         m.onOpenURL = { opened.append($0) }
         m.onClose = { closed += 1 }
         let start = m.states
-        let a = "acme/web#1444", b = "acme/api#870", c = "acme/web#1431"
+        let a = "acme/web#1431", b = "acme/infra#298", c = "acme/docs#205"   // the Mentions tab's, in display order
+        m.selectTab(.mention)
         m.ui.setAsideOpen = true
         m.ui.focus = .setAside(a)
         check(m.ui.card == a && m.ui.selected == nil, "a set-aside card is the card, not a tab selection")
@@ -318,18 +445,18 @@ extension SelfCheck {
         let pick = m.options[1]
         m.handle(.enter)
         check(m.states[a]?.snoozedUntil == pick.until && m.toast?.text == "Snoozed until \(inSentence(pick.label))", "enter confirms the snooze")
-        check(m.setAside.count == 4 && !m.setAside.contains { $0.key == a } && m.ui.focus == .setAside(b) && m.ui.slide == 0, "snoozed: leaves the list and the count, next card focused")
+        check(m.setAside.count == 2 && !m.setAside.contains { $0.key == a } && m.ui.focus == .setAside(b) && m.ui.slide == 0, "snoozed: leaves the list and the count, next card focused")
         let counts = TriageTab.allCases.map { m.entries($0).count }
         check(counts == [2, 6, 3, 2, 2], "tab counts unchanged by a set-aside snooze \(counts)")
         m.handle(.undo)
-        check(same(m.states, start) && m.setAside.count == 5 && m.ui.focus == .setAside(a) && m.ui.setAsideOpen, "undo: back in the list and focused")
+        check(same(m.states, start) && m.setAside.count == 3 && m.ui.focus == .setAside(a) && m.ui.setAsideOpen, "undo: back in the list and focused")
         // left to the far end: done pending; Esc cancels, a second Esc closes
         SelfCheck.leftToDone(m)
         check((m.pendingLeftStep == .done) && m.cardOffset(a) == SlideAxis.offset(forSlide: -m.leftSteps), "left to the far end: done pending on a set-aside card")
         m.handle(.escape)
         check(m.ui.slide == 0 && closed == 0 && m.ui.focus == .setAside(a), "esc cancels the slide, the panel stays")
         SelfCheck.leftToDone(m); m.handle(.enter)
-        check(m.states[a]?.doneAt == DemoData.now && m.setAside.count == 4 && m.ui.focus == .setAside(b), "left, enter: done, next card")
+        check(m.states[a]?.doneAt == DemoData.now && m.setAside.count == 2 && m.ui.focus == .setAside(b), "left, enter: done, next card")
         m.handle(.undo)
         // Backspace: done, next card
         m.handle(.delete)
@@ -338,7 +465,7 @@ extension SelfCheck {
         check(same(m.states, start) && m.ui.focus == .setAside(a), "undo after backspace")
         // Enter at rest opens; a double click opens; a single click selects and keeps the slide of the same card
         m.handle(.enter)
-        check(opened == ["https://github.com/acme/web/pull/1444"] && m.setAside.count == 5, "enter opens on GitHub")
+        check(opened == ["https://github.com/acme/web/pull/1431"] && m.setAside.count == 3, "enter opens on GitHub")
         m.clickSetAside(b, clickCount: 1)
         check(m.ui.focus == .setAside(b) && opened.count == 1, "click selects")
         m.handle(.right); m.clickSetAside(b, clickCount: 1)
@@ -346,7 +473,7 @@ extension SelfCheck {
         m.clickSetAside(c, clickCount: 1)
         check(m.ui.slide == 0 && m.ui.focus == .setAside(c), "click on another card cancels the slide")
         m.clickSetAside(c, clickCount: 2)
-        check(opened.last == "https://github.com/acme/web/pull/1431" && m.ui.focus == .setAside(c), "double click opens")
+        check(opened.last == "https://github.com/acme/docs/pull/205" && m.ui.focus == .setAside(c), "double click opens")
         // drag: right to the first option and let go snoozes; focus moves on
         m.dragBegan(b)
         check(m.ui.focus == .setAside(b) && m.isDragging(b), "a drag focuses the set-aside card")
@@ -370,14 +497,15 @@ extension SelfCheck {
         // R: back to its tab, next card
         m.ui.focus = .setAside(b)
         m.handle(.returnToTab)
-        check(m.entries(.assigned).contains { $0.key == b } && m.ui.focus == .setAside(c), "R: back to its tab, next card")
+        check(m.entries(.mention).contains { $0.key == b } && m.ui.focus == .setAside(c), "R: back to its tab, next card")
         // the last card snoozed: the previous; the only one gone: the section closes
         let (z, _) = aiModel()
+        z.selectTab(.mention)
         z.ui.setAsideOpen = true
-        z.ui.focus = .setAside(z.setAside[4].key)
-        let prev = z.setAside[3].key
+        z.ui.focus = .setAside(z.setAside[2].key)
+        let prev = z.setAside[1].key
         z.handle(.right); z.handle(.enter)
-        check(z.ui.focus == .setAside(prev) && z.setAside.count == 4, "the last card snoozed: the previous one")
+        check(z.ui.focus == .setAside(prev) && z.setAside.count == 2, "the last card snoozed: the previous one")
         while z.setAside.count > 1 { z.handle(.delete) }
         z.handle(.right); z.handle(.enter)
         check(z.setAside.isEmpty && !z.ui.setAsideOpen && z.ui.selected == z.entries(z.ui.tab).first?.key, "the only card snoozed: the section closes")
@@ -385,10 +513,11 @@ extension SelfCheck {
         var data = DemoData.panelData
         let base = DemoData.at(0, "07:00")
         data.timelines[a] = (0..<9).map { i in
-            TimelineEvent(id: "x\(i)", kind: .pushed, actor: "dependabot", at: base.addingTimeInterval(Double(i) * 60), detail: "force-pushed")
+            TimelineEvent(id: "x\(i)", kind: .pushed, actor: "pvesela", at: base.addingTimeInterval(Double(i) * 60), detail: "force-pushed")
         }
         let (x, _) = aiModel()
         x.apply(data)   // the insights held stay while the newer generation (never answered here) runs
+        x.selectTab(.mention)
         guard x.setAside.first?.key == a else { check(false, "set-aside list kept after a reload"); return }
         x.ui.setAsideOpen = true
         x.ui.focus = .setAside(a)
@@ -414,38 +543,40 @@ extension SelfCheck {
         m.onCountChange = { counts.append($0) }
         let all = TriageTab.allCases.map { m.entries($0).count }
         check(all == [2, 6, 3, 2, 2] && m.totalCount == 15, "set-aside entries leave the tabs and the counts \(all)")
-        check(m.setAside.map(\.key) == ["acme/web#1444", "acme/api#870", "acme/web#1431", "acme/infra#298", "acme/docs#205"], "set-aside order: tab, then display")
-        check(m.setAside[0].reason == "Bot rebased it, nothing asked of you", "reason kept")
+        check(m.allSetAside.map(\.key) == ["acme/web#1444", "acme/api#870", "acme/web#1431", "acme/infra#298", "acme/docs#205"], "set-aside order: tab, then display")
+        check(m.allSetAside[0].reason == "Bot rebased it, nothing asked of you", "reason kept")
+        m.selectTab(.mention)
         m.handle(.down); m.handle(.down); check(m.ui.focus == .setAsideHeader, "down past the last entry")
-        m.handle(.space); m.handle(.down); check(m.ui.focus == .setAside("acme/web#1444"), "expanded, first row")
-        m.handle(.down); m.handle(.enter); check(opened == ["https://github.com/acme/api/pull/870"], "enter opens on GitHub")
+        m.handle(.space); m.handle(.down); check(m.ui.focus == .setAside("acme/web#1431"), "expanded, first row")
+        m.handle(.down); m.handle(.enter); check(opened == ["https://github.com/acme/infra/issues/298"], "enter opens on GitHub")
         m.handle(.delete)
-        check(m.states["acme/api#870"]?.doneAt != nil && m.setAside.count == 4 && m.toast?.text == "Marked done", "backspace marks done, toast")
-        check(m.ui.focus == .setAside("acme/web#1431"), "the next row is selected")
+        check(m.states["acme/infra#298"]?.doneAt != nil && m.setAside.count == 2 && m.toast?.text == "Marked done", "backspace marks done, toast")
+        check(m.ui.focus == .setAside("acme/docs#205"), "the next row is selected")
         m.handle(.undo)
-        check(m.setAside.count == 5 && m.ui.focus == .setAside("acme/api#870") && m.ui.setAsideOpen, "undo: the row is back and selected")
+        check(m.setAside.count == 3 && m.ui.focus == .setAside("acme/infra#298") && m.ui.setAsideOpen, "undo: the row is back and selected")
         // overrule
         m.handle(.returnToTab)
-        check(m.entries(.assigned).contains { $0.key == "acme/api#870" } && m.setAside.count == 4 && store.keys == ["acme/api#870"], "R: back in its tab, saved")
-        check(m.totalCount == 16 && counts.last == 16 && m.toast?.text == "Back in Assigned", "R: counts and toast")
+        check(m.entries(.mention).contains { $0.key == "acme/infra#298" } && m.setAside.count == 2 && store.keys == ["acme/infra#298"], "R: back in its tab, saved")
+        check(m.totalCount == 16 && counts.last == 16 && m.toast?.text == "Back in \(TriageTab.mention.title)", "R: counts and toast")
         let again = aiModel(overrules: store).0
-        check(again.entries(.assigned).contains { $0.key == "acme/api#870" }, "the overrule survives a restart")
-        again.selectTab(.assigned); again.select("acme/api#870"); again.handle(.delete)
+        check(again.entries(.mention).contains { $0.key == "acme/infra#298" }, "the overrule survives a restart")
+        again.selectTab(.mention); again.select("acme/infra#298"); again.handle(.delete)
         check(store.keys.isEmpty, "done drops the overrule")
         again.handle(.undo)
-        check(store.keys == ["acme/api#870"] && again.entries(.assigned).contains { $0.key == "acme/api#870" }, "undo brings it back")
+        check(store.keys == ["acme/infra#298"] && again.entries(.mention).contains { $0.key == "acme/infra#298" }, "undo brings it back")
         // dismissed down to zero: the row goes
         let (z, _) = aiModel()
+        z.selectTab(.mention)
         z.ui.setAsideOpen = true
         z.ui.focus = .setAside(z.setAside[0].key)
-        for _ in 0..<5 { z.handle(.delete) }
+        for _ in 0..<3 { z.handle(.delete) }
         check(z.setAside.isEmpty && !z.ui.setAsideOpen && z.ui.focus != nil, "the row disappears at zero")
         // bulk
         let (b, _) = aiModel()
         for tab in TriageTab.allCases { b.selectTab(tab); b.handle(.doneTab) }
-        check(b.totalCount == 0 && b.setAside.count == 5 && !b.isAllClear, "tab done leaves set-aside entries; no global all-done while they exist")
+        check(b.totalCount == 0 && b.allSetAside.count == 5 && !b.isAllClear, "tab done leaves set-aside entries; no global all-done while they exist")
         b.handle(.doneAll)
-        check(b.setAside.isEmpty && b.isAllClear && b.toast?.text == "5 marked done in all tabs", "everything done takes them")
+        check(b.allSetAside.isEmpty && b.isAllClear && b.toast?.text == "5 marked done in all tabs", "everything done takes them")
         // entry summary
         let (t, _) = aiModel()
         let long = t.timeline(for: t.entries(.direct)[1])
@@ -471,7 +602,7 @@ extension SelfCheck {
         var s = DemoData.aiSettings
         s.ai.startHereSummary = false
         m.updateSettings(s)
-        check(m.startHere.isEmpty && m.setAside.count == 5, "Start here off: no lines, the rest stays")
+        check(m.startHere.isEmpty && m.allSetAside.count == 5, "Start here off: no lines, the rest stays")
         let before = m.ui
         m.handle(.startHere(0)); check(m.ui == before, "Start here off: 1 does nothing")
         s.ai.entrySummaries = false
@@ -479,14 +610,14 @@ extension SelfCheck {
         check(m.timeline(for: m.entries(.direct)[1]).aiSummary == nil, "Entry summaries off")
         s.ai.setAsideUnimportant = false
         m.updateSettings(s)
-        check(m.setAside.isEmpty && m.entries(.team).count == 7, "Set aside off: entries back in the tabs")
+        check(m.allSetAside.isEmpty && m.entries(.team).count == 7, "Set aside off: entries back in the tabs")
         s = DemoData.aiSettings
         m.updateSettings(s)
-        check(m.startHere.count == 3 && m.setAside.count == 5, "toggles back on: everything back")
+        check(m.startHere.count == 3 && m.allSetAside.count == 5, "toggles back on: everything back")
         let asked = requests().count
         s.ai.provider = .off
         m.updateSettings(s)
-        check(m.insights == nil && m.startHere.isEmpty && m.setAside.isEmpty && m.aiError == nil && !m.aiBusy, "provider off: nothing of AI")
+        check(m.insights == nil && m.startHere.isEmpty && m.allSetAside.isEmpty && m.aiError == nil && !m.aiBusy, "provider off: nothing of AI")
         check(m.timeline(for: m.entries(.direct)[1]).aiSummary == nil && m.entries(.team).count == 7 && requests().count == asked, "provider off: no summary, no request")
         let off = DemoData.makeModel()
         var started = 0

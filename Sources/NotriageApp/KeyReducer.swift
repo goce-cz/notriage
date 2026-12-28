@@ -4,7 +4,7 @@ import NotriageCore
 /// A key press, already translated from the raw event.
 enum KeyAction: Equatable {
     case up, down, nextTab, prevTab, right, left, enter, escape, delete, space, undo
-    /// Shift+Backspace: every visible entry of the active tab done. Cmd+Shift+Backspace: of every tab (set-aside entries included).
+    /// Shift+Backspace: every visible entry of the active tab done. Cmd+Shift+Backspace: of every tab (every tab's set-aside entries included).
     case doneTab, doneAll
     /// 1, 2, 3: go to the entry of that "Start here" line (0-based here).
     case startHere(Int)
@@ -65,7 +65,7 @@ enum Effect: Equatable {
     case done(String)
     /// Entry keys, in display order; `allTabs` tells the tab-wide action from the global one (for the toast).
     case doneBatch([String], allTabs: Bool)
-    /// The set-aside row acted on as a whole: every set-aside entry (display order) snoozed to one option, or done.
+    /// The set-aside row acted on as a whole: every set-aside entry of the active tab (display order) snoozed to one option, or done.
     case snoozeSetAside([String], Int)
     case doneSetAside([String])
     /// "Address with agent": the entries (one card, or every set-aside entry from its row) go to the thread picker.
@@ -113,7 +113,7 @@ struct UIState: Equatable {
         }
     }
     /// What slides on the slide axis: the entry card the keyboard is on, or the set-aside row (`setAsideHeaderKey`),
-    /// which slides like a card and acts on every set-aside entry at once. nil on a "Start here" line or nothing.
+    /// which slides like a card and acts on every set-aside entry of the tab at once. nil on a "Start here" line or nothing.
     var slideTarget: String? { focus == .setAsideHeader ? Self.setAsideHeaderKey : card }
     /// The set-aside row's key on the slide axis (drag, offsets, frames). Never an entry key.
     static let setAsideHeaderKey = "§set-aside"
@@ -130,7 +130,7 @@ struct UIState: Equatable {
     func leftStep(_ ctx: NavContext) -> LeftStep? { SlideAxis.leftStep(at: slide, ctx.leftActions) }
     /// Entries whose earlier events are shown.
     var expanded: Set<String> = []
-    /// The set-aside row is expanded into its one-line rows.
+    /// The active tab's set-aside row is expanded into its cards. Each tab has its own row: another tab starts collapsed.
     var setAsideOpen = false
     /// Entries of the active tab marked for a multi-entry action (X, Shift+arrows, Cmd+A, long press, Cmd+click).
     /// Not `selected`, which is the one entry the keyboard is on. While any are marked, the slide and the keys that act
@@ -159,8 +159,8 @@ struct NavContext: Equatable {
     var collapsible: Set<String>         // entries (tab or set-aside) with an "earlier events" row
     /// The jump target of each "Start here" line shown, top to bottom (its first visible entry).
     var startHere: [String] = []
-    /// Set-aside entry keys in display order; the row at the bottom of every tab.
-    var setAside: [String] = []
+    /// Set-aside entry keys per tab, in display order: the row at the bottom of a tab lists that tab's.
+    var setAside: [TriageTab: [String]] = [:]
     /// "Address with agent" is the first step left (on in settings, with a provider available).
     var addressAvailable = false
     /// "Copy for agent" is the step after address (the first one without a provider): Address on in settings.
@@ -170,13 +170,15 @@ struct NavContext: Equatable {
     /// How many steps left of rest exist.
     var leftSteps: Int { leftActions.count }
     func keys(_ tab: TriageTab) -> [String] { entries[tab] ?? [] }
+    /// The set-aside entries of `tab` (its set-aside row; none: no row).
+    func aside(_ tab: TriageTab) -> [String] { setAside[tab] ?? [] }
 
     /// Everything the arrows move through on `tab`, top to bottom.
     func navList(_ tab: TriageTab, setAsideOpen: Bool) -> [Focus] {
         var list = startHere.indices.map(Focus.summary) + keys(tab).map(Focus.entry)
-        if !setAside.isEmpty {
+        if !aside(tab).isEmpty {
             list.append(.setAsideHeader)
-            if setAsideOpen { list += setAside.map(Focus.setAside) }
+            if setAsideOpen { list += aside(tab).map(Focus.setAside) }
         }
         return list
     }
@@ -210,10 +212,9 @@ enum KeyReducer {
             let all = TriageTab.allCases
             let i = all.firstIndex(of: s.tab) ?? 0
             let d = key == .nextTab ? 1 : -1
-            s.tab = all[(i + d + all.count) % all.count]
+            switchTab(&s, to: all[(i + d + all.count) % all.count])
             s.slide = 0
             s.selected = ctx.keys(s.tab).first
-            clearMarks(&s)   // marks belong to the tab they were made on
         case .right:
             // done <- copy <- address <- rest -> option 1 -> option 2 ...: Right goes one step back towards rest, then on.
             if s.slideTarget != nil || s.actsOnMarked { s.slide = s.slide < 0 ? s.slide + 1 : min(ctx.optionCount, s.slide + 1) }
@@ -240,11 +241,11 @@ enum KeyReducer {
             case .summary(let n)?: return (jump(s, to: n, ctx), nil)
             case .setAsideHeader?:
                 // Mid-slide, Enter confirms it for every set-aside entry; at rest it expands or collapses the section.
-                if s.slide > 0 { return (removingAllSetAside(s), .snoozeSetAside(ctx.setAside, s.slide - 1)) }
+                if s.slide > 0 { return (removingAllSetAside(s), .snoozeSetAside(ctx.aside(s.tab), s.slide - 1)) }
                 switch s.leftStep(ctx) {
-                case .address?: s.slide = 0; return (s, .address(ctx.setAside))
-                case .copy?: s.slide = 0; return (s, .copy(ctx.setAside))
-                case .done?: return (removingAllSetAside(s), .doneSetAside(ctx.setAside))
+                case .address?: s.slide = 0; return (s, .address(ctx.aside(s.tab)))
+                case .copy?: s.slide = 0; return (s, .copy(ctx.aside(s.tab)))
+                case .done?: return (removingAllSetAside(s), .doneSetAside(ctx.aside(s.tab)))
                 case nil: break
                 }
                 s.setAsideOpen.toggle(); return (s, nil)
@@ -276,7 +277,7 @@ enum KeyReducer {
         case .delete:
             if s.actsOnMarked { return (removingMarked(s, ctx), .doneMarked(markedKeys(s, ctx))) }
             if case .setAside(let k)? = s.focus { return (removingSetAside(s, k, ctx), .done(k)) }
-            if s.focus == .setAsideHeader { return (removingAllSetAside(s), .doneSetAside(ctx.setAside)) }
+            if s.focus == .setAsideHeader { return (removingAllSetAside(s), .doneSetAside(ctx.aside(s.tab))) }
             guard let sel = s.selected, let index else { return (s, nil) }
             return (removing(s, at: index, keys), .done(sel))
         case .space:
@@ -287,9 +288,9 @@ enum KeyReducer {
             // Like the other keys that act on entries, not while a snooze or a done is pending; nothing to mark, nothing happens.
             guard s.slide == 0 else { return (s, nil) }
             let all = key == .doneAll
-            // The tab-wide action leaves set-aside entries alone; the global one takes them too.
+            // The tab-wide action leaves set-aside entries alone; the global one takes every tab's too.
             var batch = all ? allKeys(ctx) : keys
-            if all { batch += ctx.setAside.filter { !batch.contains($0) } }
+            if all { batch += TriageTab.allCases.flatMap { ctx.aside($0) }.filter { !batch.contains($0) } }
             guard !batch.isEmpty else { return (s, nil) }
             // Every visible entry of the scope goes; what stays selectable is the active tab's entries outside the batch (none).
             switch s.focus {
@@ -340,7 +341,16 @@ enum KeyReducer {
     /// The marked entries in display order.
     static func markedKeys(_ s: UIState, _ ctx: NavContext) -> [String] { ctx.keys(s.tab).filter(s.marked.contains) }
 
-    private static func clearMarks(_ s: inout UIState) {
+    /// Goes to `tab`. What belongs to the tab left behind goes: the marks, and the set-aside row's expansion (each tab
+    /// has its own row). The caller sets the focus.
+    static func switchTab(_ s: inout UIState, to tab: TriageTab) {
+        guard tab != s.tab else { return }
+        s.tab = tab
+        s.setAsideOpen = false
+        clearMarks(&s)
+    }
+
+    static func clearMarks(_ s: inout UIState) {
         s.marked = []
         s.markAnchor = nil
         s.markBase = []
@@ -365,8 +375,7 @@ enum KeyReducer {
         var s = state
         let key = ctx.startHere[n]
         guard let tab = ctx.tab(of: key, preferring: s.tab) else { return s }
-        if tab != s.tab { clearMarks(&s) }
-        s.tab = tab
+        switchTab(&s, to: tab)
         s.slide = 0
         s.selected = key
         return s
@@ -377,7 +386,7 @@ enum KeyReducer {
     private static func removingSetAside(_ state: UIState, _ key: String, _ ctx: NavContext) -> UIState {
         var s = state
         s.slide = 0
-        let rows = ctx.setAside
+        let rows = ctx.aside(s.tab)
         guard let i = rows.firstIndex(of: key) else { return s }
         if i + 1 < rows.count { s.focus = .setAside(rows[i + 1]) }
         else if i > 0 { s.focus = .setAside(rows[i - 1]) }
@@ -385,7 +394,7 @@ enum KeyReducer {
         return s
     }
 
-    /// The whole set-aside list went (from its row): the section closes and the focus goes to the first entry of the
+    /// The tab's whole set-aside list went (from its row): the section closes and the focus goes to the first entry of the
     /// tab (by normalizing, once the list is empty).
     private static func removingAllSetAside(_ state: UIState) -> UIState {
         var s = state
@@ -413,7 +422,8 @@ enum KeyReducer {
     /// one of its rows (while expanded). When it does not, the first entry of the tab (nil when the tab is empty).
     static func normalized(_ state: UIState, _ ctx: NavContext) -> UIState {
         var s = state
-        if ctx.setAside.isEmpty { s.setAsideOpen = false }
+        let aside = ctx.aside(s.tab)
+        if aside.isEmpty { s.setAsideOpen = false }
         let keys = ctx.keys(s.tab)
         // Marks on entries that left the tab (snoozed, done, synced away, done by an agent) are dropped.
         if !s.marked.isEmpty || s.markAnchor != nil {
@@ -428,10 +438,10 @@ enum KeyReducer {
             if ctx.startHere.indices.contains(n) { return s }
             if !ctx.startHere.isEmpty { s.focus = .summary(ctx.startHere.count - 1); s.slide = 0; return s }
         case .setAsideHeader?:
-            if !ctx.setAside.isEmpty { return s }
+            if !aside.isEmpty { return s }
         case .setAside(let k)?:
-            if s.setAsideOpen && ctx.setAside.contains(k) { return s }
-            if !ctx.setAside.isEmpty { s.focus = .setAsideHeader; s.slide = 0; return s }
+            if s.setAsideOpen && aside.contains(k) { return s }
+            if !aside.isEmpty { s.focus = .setAsideHeader; s.slide = 0; return s }
         case nil:
             break
         }

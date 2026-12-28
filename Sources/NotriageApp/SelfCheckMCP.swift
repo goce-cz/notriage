@@ -198,13 +198,13 @@ extension SelfCheck {
         let m = DemoData.makeModel(settings: DemoData.aiSettings)
         m.apply(DemoData.panelData)
         m.generateInsightsNow()
-        guard let aside = m.setAside.first?.key else { check(false, "mcp: demo has set-aside entries"); return }
+        guard let aside = m.allSetAside.first?.key else { check(false, "mcp: demo has set-aside entries"); return }
         let list = (try? m.agentList(tab: nil, includeSnoozed: false))?.entries.map(\.key) ?? []
-        check(list.contains(aside), "mcp: set-aside entries are listed")
+        check(m.allSetAside.count == 5 && m.allSetAside.allSatisfy { list.contains($0.key) }, "mcp: set-aside entries of every tab are listed")
         let visible = Set(TriageTab.allCases.flatMap { m.entries($0).map(\.key) })
         check(list.filter { visible.contains($0) } == TriageTab.allCases.flatMap { m.entries($0).map(\.key) }, "mcp: the tab entries keep the panel's order")
         _ = try? m.agentMarkDone([aside])
-        check(m.states[aside]?.doneAt == DemoData.now && !m.setAside.contains { $0.key == aside }, "mcp: a set-aside entry can be marked done")
+        check(m.states[aside]?.doneAt == DemoData.now && !m.allSetAside.contains { $0.key == aside }, "mcp: a set-aside entry can be marked done")
     }
 
     /// Writes go to the model's store (one connection: the model's own), as the panel's do.

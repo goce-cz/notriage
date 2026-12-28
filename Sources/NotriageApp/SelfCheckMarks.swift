@@ -32,7 +32,7 @@ extension SelfCheck {
     }
 
     private static let marksCtx = NavContext(entries: [.direct: ["a", "b", "c", "d"], .team: ["t"], .mine: [], .assigned: [], .mention: []],
-                                             optionCount: 3, collapsible: ["b"], startHere: ["c"], setAside: ["x", "y"],
+                                             optionCount: 3, collapsible: ["b"], startHere: ["c"], setAside: [.direct: ["x", "y"]],
                                              addressAvailable: true, copyAvailable: true)
 
     private static func marksReducer() {

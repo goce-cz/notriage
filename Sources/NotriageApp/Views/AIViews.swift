@@ -193,8 +193,8 @@ struct StackMarker: View {
     }
 }
 
-/// The muted row at the bottom of every tab: "5 updates set aside as unimportant". Expanded, the set-aside entries
-/// follow it as ordinary entry cards (the same view as in the tabs), each with the model's reason on an AI-marked line.
+/// The muted row at the bottom of a tab with set-aside entries: "2 updates set aside as unimportant", that tab's only.
+/// Expanded, they follow it as ordinary entry cards (the same view as in the tabs), each with the model's reason on an AI-marked line.
 struct SetAsideSection: View {
     let model: PanelModel
     var animated = true

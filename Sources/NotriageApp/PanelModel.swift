@@ -152,8 +152,10 @@ final class PanelModel {
     private(set) var aiRetrying = false
     /// "Start here" lines with at least one visible entry, at most three.
     private(set) var startHere: [ShownStartHere] = []
-    /// Entries set aside as unimportant, in tab then display order, each once.
-    private(set) var setAside: [SetAsideEntry] = []
+    /// Entries set aside as unimportant in every tab, in tab then display order, each once.
+    private(set) var allSetAside: [SetAsideEntry] = []
+    /// The set-aside entries of the active tab: the set-aside row lists only what belongs to the tab it sits in.
+    var setAside: [SetAsideEntry] { allSetAside.filter { $0.entry.tab == ui.tab } }
     /// Set-aside entries the user sent back to their tab ("R"), until they are next marked done.
     private(set) var overruled: Set<String> = []
     private(set) var states: [String: ItemState] = [:]
@@ -278,9 +280,9 @@ final class PanelModel {
     func entries(_ tab: TriageTab) -> [Entry] { visible[tab] ?? [] }
     var optionLabels: [String] { options.map(\.label) }
 
-    /// Every tab is empty and nothing is set aside (after a load): the panel shows the global "All done" state
-    /// instead of the per-tab one. With set-aside entries it shows "Nothing here" and the set-aside row.
-    var isAllClear: Bool { data != nil && totalCount == 0 && setAside.isEmpty }
+    /// Every tab is empty and nothing is set aside in any tab (after a load): the panel shows the global "All done" state
+    /// instead of the per-tab one. With set-aside entries left, a tab shows "Nothing here" and, when some are its own, its set-aside row.
+    var isAllClear: Bool { data != nil && totalCount == 0 && allSetAside.isEmpty }
 
     /// No data yet (the first load is running, or failed and will be retried): the panel shows a quiet
     /// "Syncing…" state instead of "All done" or "Nothing here", and the menu bar shows no count.
@@ -446,7 +448,7 @@ final class PanelModel {
         for e in entries(ui.tab) where hasHidden(e.key) { collapsible.insert(e.key) }
         if ui.setAsideOpen { for a in setAside where hasHidden(a.key) { collapsible.insert(a.key) } }
         return NavContext(entries: visible.mapValues { $0.map(\.key) }, optionCount: options.count, collapsible: collapsible,
-                          startHere: startHere.map(\.target), setAside: setAside.map(\.key), addressAvailable: addressAvailable,
+                          startHere: startHere.map(\.target), setAside: Dictionary(grouping: allSetAside, by: \.entry.tab).mapValues { $0.map(\.key) }, addressAvailable: addressAvailable,
                           copyAvailable: copyAvailable)
     }
 
@@ -469,7 +471,7 @@ final class PanelModel {
         return backFromSnooze(e, state: states[key], snapshot: data.snapshot, now: clock(), settings: settings, timeline: data.timelines[key])
     }
 
-    /// The set-aside row has the focus (it slides and takes ⌫ for every set-aside entry).
+    /// The set-aside row has the focus (it slides and takes ⌫ for every set-aside entry of the tab).
     var setAsideRowFocused: Bool { ui.focus == .setAsideHeader && !setAside.isEmpty }
 
     /// The focused card (tab entry or set-aside entry) has an "earlier events" row to expand or collapse.
@@ -544,7 +546,7 @@ final class PanelModel {
                 list.append(SetAsideEntry(entry: e, reason: reasons[e.key] ?? ""))
             }
         }
-        setAside = list
+        allSetAside = list
         let shown = Set(visible.values.flatMap { $0.map(\.key) })
         if ai.startHereSummary, let held {
             startHere = Array(held.startHere.compactMap { line -> ShownStartHere? in
@@ -758,7 +760,14 @@ final class PanelModel {
         isOpen = true
         refreshAgentAvailability()
         options = makeOptions(clock(), settings.snooze)
-        if entries(ui.tab).isEmpty, let first = TriageTab.allCases.first(where: { !entries($0).isEmpty }) { ui.tab = first }
+        if entries(ui.tab).isEmpty {
+            if let first = TriageTab.allCases.first(where: { !entries($0).isEmpty }) {
+                KeyReducer.switchTab(&ui, to: first)
+            } else if setAside.isEmpty, let first = allSetAside.first {
+                // Only set-aside entries are left: a tab that has its set-aside row, not an empty one.
+                KeyReducer.switchTab(&ui, to: first.entry.tab)
+            }
+        }
         ui = KeyReducer.normalized(ui, navContext)
         ui.slide = 0
         drag = nil
@@ -979,14 +988,14 @@ final class PanelModel {
         if let key {
             let tabs = [tab] + TriageTab.allCases.filter { $0 != tab }
             if let found = tabs.first(where: { entries($0).contains { $0.key == key } }) {
-                if found != ui.tab { clearMarks() }
-                ui.tab = found
+                KeyReducer.switchTab(&ui, to: found)
                 ui.selected = key
                 ui = KeyReducer.normalized(ui, navContext)
                 return true
             }
-            if setAside.contains(where: { $0.key == key }) {
-                clearMarks()
+            if let aside = allSetAside.first(where: { $0.key == key }) {
+                KeyReducer.clearMarks(&ui)   // also in the same tab: the keys act on the card jumped to, not on marks
+                KeyReducer.switchTab(&ui, to: aside.entry.tab)
                 ui.setAsideOpen = true
                 ui.focus = .setAside(key)
                 ui = KeyReducer.normalized(ui, navContext)
@@ -998,16 +1007,9 @@ final class PanelModel {
     }
 
     func selectTab(_ tab: TriageTab) {
-        if tab != ui.tab { clearMarks() }
-        ui.tab = tab
+        KeyReducer.switchTab(&ui, to: tab)
         ui.selected = nil
         ui = KeyReducer.normalized(ui, navContext)
-    }
-
-    private func clearMarks() {
-        ui.marked = []
-        ui.markAnchor = nil
-        ui.markBase = []
     }
 
     /// The menu bar item's "Mark Tab Done" / "Mark Everything Done": the same path as the keys.
@@ -1015,7 +1017,7 @@ final class PanelModel {
     func markDone(allTabs: Bool) {
         if picker != nil { closePicker() }
         if !isOpen, entries(ui.tab).isEmpty, let first = TriageTab.allCases.first(where: { !entries($0).isEmpty }) {
-            ui.tab = first
+            KeyReducer.switchTab(&ui, to: first)
             ui = KeyReducer.normalized(ui, navContext)
         }
         handle(allTabs ? .doneAll : .doneTab)
@@ -1095,19 +1097,20 @@ final class PanelModel {
             }
             for s in step.states { write(s) }
             recompute()
-            if let row = step.setAsideRow, !setAside.isEmpty {
+            if let row = step.setAsideRow, allSetAside.contains(where: { $0.entry.tab == row.tab }) {
                 // A bulk action on the set-aside row: the row is back, focused, expanded or collapsed as it was.
-                ui.tab = row.tab
+                KeyReducer.switchTab(&ui, to: row.tab)
                 ui.setAsideOpen = row.open
                 ui.focus = .setAsideHeader
                 ui.slide = 0
-            } else if step.tab == nil, let key = step.states.first?.key, setAside.contains(where: { $0.key == key }) {
-                // A set-aside row came back: the list opens on it.
+            } else if step.tab == nil, let key = step.states.first?.key, let aside = allSetAside.first(where: { $0.key == key }) {
+                // A set-aside row came back: the list opens on it, in its own tab.
+                KeyReducer.switchTab(&ui, to: aside.entry.tab)
                 ui.setAsideOpen = true
                 ui.focus = .setAside(key)
                 ui.slide = 0
             } else if let tab = step.tab {
-                ui.tab = tab
+                KeyReducer.switchTab(&ui, to: tab)
                 ui.selected = step.selected
                 // An action on marked entries: they come back marked, ready for another try.
                 ui.marked = step.marked
@@ -1115,7 +1118,7 @@ final class PanelModel {
                 ui.markBase = []
                 ui = KeyReducer.normalized(ui, navContext)
             } else if let key = step.states.first?.key, let tab = TriageTab.allCases.first(where: { entries($0).contains { $0.key == key } }) {
-                ui.tab = tab
+                KeyReducer.switchTab(&ui, to: tab)
                 ui.selected = key
             }
             show(step.states.count > 1 ? "\(step.states.count) restored" : "Restored", canUndo: false)
@@ -1461,7 +1464,7 @@ final class PanelModel {
 
     private func entry(_ key: String) -> Entry? {
         for list in visible.values { if let e = list.first(where: { $0.key == key }) { return e } }
-        return setAside.first { $0.key == key }?.entry
+        return allSetAside.first { $0.key == key }?.entry
     }
 
     /// A done drops the "Return to tab" overrule of its entries; the last undo step remembers them.

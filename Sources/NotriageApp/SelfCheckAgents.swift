@@ -25,7 +25,7 @@ extension SelfCheck {
 
     private static func addressReducer() {
         let ctx = NavContext(entries: [.direct: ["a", "b"], .team: [], .mine: [], .assigned: [], .mention: []], optionCount: 3,
-                             collapsible: [], startHere: [], setAside: ["x", "y"], addressAvailable: true)
+                             collapsible: [], startHere: [], setAside: [.direct: ["x", "y"]], addressAvailable: true)
         var s = KeyReducer.normalized(UIState(), ctx)
         var e: Effect?
         check(ctx.leftActions == [.address, .done], "address: the axis is address, then done")
@@ -47,7 +47,7 @@ extension SelfCheck {
         var r = KeyReducer.normalized(UIState(), ctx)
         (r, e) = KeyReducer.release(r, at: -1, ctx); check(e == .address(["a"]) && r.slide == 0, "address: drag released at address")
         (r, e) = KeyReducer.release(KeyReducer.normalized(UIState(), ctx), at: -9, ctx); check(e == .done("a"), "address: a release far past address is done")
-        let off = NavContext(entries: ctx.entries, optionCount: 3, collapsible: [], startHere: [], setAside: ["x", "y"])
+        let off = NavContext(entries: ctx.entries, optionCount: 3, collapsible: [], startHere: [], setAside: [.direct: ["x", "y"]])
         check(off.leftActions == [.done], "address off: the axis is done alone")
         var d = KeyReducer.normalized(UIState(), off)
         (d, _) = KeyReducer.reduce(d, .left, off); (d, _) = KeyReducer.reduce(d, .left, off)
@@ -223,13 +223,14 @@ extension SelfCheck {
         m.apply(DemoData.panelData)
         m.generateInsightsNow()
         m.panelDidOpen()
+        m.selectTab(.mention)   // the demo tab with several set-aside entries
         let keys = m.setAside.map(\.key)
         guard keys.count > 1 else { check(false, "set-aside: demo has set-aside entries"); return }
         m.ui.focus = .setAsideHeader
         m.handle(.left)
         check(m.pendingLeftStep == .address && m.cardOffset(UIState.setAsideHeaderKey) == SlideAxis.offset(forSlide: -1), "set-aside row: address pending")
         m.handle(.enter)
-        check(m.picker?.keys == keys && m.picker?.subject == PanelModel.updates(keys.count), "set-aside row: one picker for every set-aside entry")
+        check(m.picker?.keys == keys && m.picker?.subject == PanelModel.updates(keys.count), "set-aside row: one picker for every set-aside entry of the tab")
         m.handle(.down); m.handle(.down); m.handle(.down)
         m.handle(.enter)
         check(launcher.launched.count == 1 && launcher.launched[0].entries.map(\.entry.key) == keys, "set-aside row: one hand-off with all entries")
@@ -368,7 +369,7 @@ extension SelfCheck {
 
     private static func copyReducer() {
         let entries: [TriageTab: [String]] = [.direct: ["a", "b"], .team: [], .mine: [], .assigned: [], .mention: []]
-        let ctx = NavContext(entries: entries, optionCount: 3, collapsible: [], startHere: [], setAside: ["x", "y"],
+        let ctx = NavContext(entries: entries, optionCount: 3, collapsible: [], startHere: [], setAside: [.direct: ["x", "y"]],
                              addressAvailable: true, copyAvailable: true)
         check(ctx.leftActions == [.address, .copy, .done], "copy: the axis is address, copy, done")
         var s = KeyReducer.normalized(UIState(), ctx)
@@ -398,7 +399,7 @@ extension SelfCheck {
         (r, e) = KeyReducer.release(KeyReducer.normalized(UIState(), ctx), at: -3, ctx); check(e == .done("a"), "copy: a release one step past copy is done")
         (r, e) = KeyReducer.release(KeyReducer.normalized(UIState(), ctx), at: -9, ctx); check(e == .done("a"), "copy: a release far past copy is done")
         // no provider: copy first, then done
-        let bare = NavContext(entries: entries, optionCount: 3, collapsible: [], startHere: [], setAside: ["x", "y"],
+        let bare = NavContext(entries: entries, optionCount: 3, collapsible: [], startHere: [], setAside: [.direct: ["x", "y"]],
                               addressAvailable: false, copyAvailable: true)
         check(bare.leftActions == [.copy, .done], "copy without providers: copy, done")
         var b = KeyReducer.normalized(UIState(), bare)
@@ -436,7 +437,7 @@ extension SelfCheck {
 
     /// The message a hand-off of `keys` would send, built here from the data (not through the model).
     private static func expectedMessage(_ m: PanelModel, _ keys: [String]) -> String {
-        let all = TriageTab.allCases.flatMap { m.entries($0) } + m.setAside.map(\.entry)
+        let all = TriageTab.allCases.flatMap { m.entries($0) } + m.allSetAside.map(\.entry)
         let pairs = keys.compactMap { k in all.first { $0.key == k } }.map { ($0, DemoData.panelData.timelines[$0.key] ?? []) }
         return agentHandoffMessage(prompt: m.settings.agents.prompt, entries: pairs)
     }
@@ -511,6 +512,7 @@ extension SelfCheck {
         m.apply(DemoData.panelData)
         m.generateInsightsNow()
         m.panelDidOpen()
+        m.selectTab(.mention)   // the demo tab with several set-aside entries
         let keys = m.setAside.map(\.key)
         guard keys.count > 1 else { check(false, "copy set-aside: demo has set-aside entries"); return }
         let statesBefore = m.states
