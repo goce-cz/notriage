@@ -58,6 +58,9 @@ public struct Settings: Codable, Equatable, Sendable {
         /// A teammate's plain comment review counts as picking the request up. When false, only
         /// approved / changes-requested reviews do. Ignored when `teamHideWhenPickedUp` is false.
         public var teamCommentCountsAsPickedUp = true
+        /// The Reviewed tab: pull requests you reviewed where someone replied in your thread or commented since. When
+        /// false the tab is gone and its search is not made.
+        public var showReviewed = true
         // Your PRs: reasons in priority order. A disabled reason is skipped and the next one is considered.
         public var mineShowChangesRequested = true
         public var mineShowFailingCI = true
@@ -74,6 +77,9 @@ public struct Settings: Codable, Equatable, Sendable {
         /// Direct mentions on a draft pull request appear in Mentions (team mentions on drafts never do).
         public var showDirectMentionsInDrafts = true
 
+        /// The tabs that exist with these rules, in display order.
+        public var tabs: [Tab] { Tab.allCases.filter { $0 != .reviewed || showReviewed } }
+
         public init() {}
 
         public init(from decoder: Decoder) throws {
@@ -82,6 +88,7 @@ public struct Settings: Codable, Equatable, Sendable {
             hideOthersDrafts = try c.value(.hideOthersDrafts, d.hideOthersDrafts)
             teamHideWhenPickedUp = try c.value(.teamHideWhenPickedUp, d.teamHideWhenPickedUp)
             teamCommentCountsAsPickedUp = try c.value(.teamCommentCountsAsPickedUp, d.teamCommentCountsAsPickedUp)
+            showReviewed = try c.value(.showReviewed, d.showReviewed)
             mineShowChangesRequested = try c.value(.mineShowChangesRequested, d.mineShowChangesRequested)
             mineShowFailingCI = try c.value(.mineShowFailingCI, d.mineShowFailingCI)
             mineShowOpenThreads = try c.value(.mineShowOpenThreads, d.mineShowOpenThreads)

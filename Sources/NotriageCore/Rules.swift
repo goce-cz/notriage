@@ -2,23 +2,25 @@ import Foundation
 
 /// Turns a snapshot into the entries of each tab. Pure: no I/O, no clock, no globals.
 /// Every Tab is present as a key; tabs with nothing in them map to an empty array.
-/// `settings` defaults to the built-in behaviour.
-public func triage(_ snapshot: Snapshot, settings: Settings.Rules = .init()) -> [Tab: [Entry]] {
+/// `settings` defaults to the built-in behaviour. `timelines` (by item key) decide the Reviewed tab: a pull request
+/// without one is not placed there.
+public func triage(_ snapshot: Snapshot, settings: Settings.Rules = .init(), timelines: [String: [TimelineEvent]] = [:]) -> [Tab: [Entry]] {
     let v = snapshot.viewer.lowercased()
     var result: [Tab: [Entry]] = [:]
     for tab in Tab.allCases { result[tab] = [] }
-    var shown = Set<String>()  // lowercased "repo#number" of items placed in tabs 1 to 4
+    var shown = Set<String>()  // lowercased "repo#number" of items placed in tabs 1 to 5
 
     for item in snapshot.items {
         let isMine = same(item.author, v)
-        // Rule 0: someone else's draft never appears in tabs 1 to 4.
+        // Rule 0: someone else's draft never appears in tabs 1 to 5.
         if item.isDraft && !isMine && settings.hideOthersDrafts { continue }
-        guard let (tab, reason, tone) = classify(item, viewer: v, teamMembers: snapshot.teamMembers, settings: settings) else { continue }
-        result[tab, default: []].append(entry(tab, item, reason, tone))
+        guard let (tab, reason, tone, newsAt) = classify(item, viewer: v, teamMembers: snapshot.teamMembers, settings: settings,
+                                                         timeline: timelines[item.key]) else { continue }
+        result[tab, default: []].append(entry(tab, item, reason, tone, newsAt: newsAt))
         shown.insert(key(item.repo, item.number))
     }
 
-    // Rule 5: mentions not already shown above. One entry per item; a direct mention wins over a team one.
+    // Rule 6: mentions not already shown above. One entry per item; a direct mention wins over a team one.
     var mentionIndex: [String: Int] = [:]
     var mentions: [Entry] = []
     for m in snapshot.mentions {
@@ -42,33 +44,39 @@ public func triage(_ snapshot: Snapshot, settings: Settings.Rules = .init()) -> 
     return result
 }
 
-// MARK: - Tabs 1 to 4, in precedence order
+// MARK: - Tabs 1 to 5, in precedence order
 
-private func classify(_ item: Item, viewer v: String, teamMembers: [String: [String]], settings: Settings.Rules) -> (Tab, String, Tone)? {
+private func classify(_ item: Item, viewer v: String, teamMembers: [String: [String]], settings: Settings.Rules,
+                      timeline: [TimelineEvent]?) -> (Tab, String, Tone, newsAt: Date?)? {
     let isMine = same(item.author, v)
 
     // Others' drafts only get here when hideOthersDrafts is off; then they are treated like any other PR.
     if item.isPullRequest && !isMine && (!item.isDraft || !settings.hideOthersDrafts) {
         // 1. direct
         if item.requestedUsers.contains(where: { same($0, v) }) {
-            return (.direct, directReason(item, viewer: v), .review)
+            return (.direct, directReason(item, viewer: v), .review, nil)
         }
         // 2. team
         if let team = item.requestedTeams.first(where: { waitingTeam($0, item: item, viewer: v, teamMembers: teamMembers, settings: settings) }) {
-            return (.team, "\(item.author) asked @\(team.key)", .review)
+            return (.team, "\(item.author) asked @\(team.key)", .review, nil)
         }
     }
 
-    // 3. mine
-    if item.isPullRequest && isMine && (!item.isDraft || settings.mineIncludeDrafts),
-       let (reason, tone) = mineStatus(item, viewer: v, settings: settings) {
-        return (.mine, reason, tone)
+    // 3. reviewed: the conversation went on since the viewer's last word
+    if settings.showReviewed, let news = reviewedNews(item, timeline: timeline, viewer: v) {
+        return (.reviewed, news.reason, .neutral, news.latest)
     }
 
-    // 4. assigned
+    // 4. mine
+    if item.isPullRequest && isMine && (!item.isDraft || settings.mineIncludeDrafts),
+       let (reason, tone) = mineStatus(item, viewer: v, settings: settings) {
+        return (.mine, reason, tone, nil)
+    }
+
+    // 5. assigned
     let assignedKindShown = item.isPullRequest ? settings.assignedIncludePullRequests : settings.assignedIncludeIssues
     if !isMine && assignedKindShown && item.assignees.contains(where: { same($0, v) }) {
-        return (.assigned, item.isPullRequest ? "Assigned to you" : "Issue assigned to you", .neutral)
+        return (.assigned, item.isPullRequest ? "Assigned to you" : "Issue assigned to you", .neutral, nil)
     }
     return nil
 }
@@ -135,8 +143,9 @@ private func mineStatus(_ item: Item, viewer v: String, settings: Settings.Rules
 private func same(_ a: String, _ b: String) -> Bool { a.lowercased() == b.lowercased() }
 private func key(_ repo: String, _ number: Int) -> String { "\(repo.lowercased())#\(number)" }
 
-private func entry(_ tab: Tab, _ item: Item, _ reason: String, _ tone: Tone) -> Entry {
-    Entry(tab: tab, repo: item.repo, number: item.number, title: item.title, url: item.url, reason: reason, tone: tone, updatedAt: item.updatedAt)
+private func entry(_ tab: Tab, _ item: Item, _ reason: String, _ tone: Tone, newsAt: Date?) -> Entry {
+    Entry(tab: tab, repo: item.repo, number: item.number, title: item.title, url: item.url, reason: reason, tone: tone, updatedAt: item.updatedAt,
+          newsAt: newsAt)
 }
 
 private func newestFirst(_ a: Entry, _ b: Entry) -> Bool {

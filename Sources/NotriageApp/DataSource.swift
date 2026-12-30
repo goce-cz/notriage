@@ -24,7 +24,8 @@ final class RulesBox: @unchecked Sendable {
     }
 }
 
-/// GitHub through the `gh` CLI: the snapshot, then the timelines of every entry the rules place in a tab.
+/// GitHub through the `gh` CLI: the snapshot, then the timelines of every entry the rules place in a tab, and of the
+/// reviewed pull requests that may belong in Reviewed (`timelineKeys`).
 ///
 /// "Place in a tab" is `triage` alone, before snooze and done are applied, so done and snoozed entries get their
 /// timelines too. That matters for done entries: `applyState` decides whether one comes back from its timeline (only
@@ -41,9 +42,9 @@ struct LiveDataSource: PanelDataSource {
     var timelineCache = TimelineCache()
 
     func load() throws -> PanelData {
-        let snapshot = try fetchSnapshot()
-        let shown = Set(triage(snapshot, settings: rules.rules).values.flatMap { $0.map(\.key) })
-        let requests = timelineRequests(for: snapshot, shown: shown)
+        let rules = self.rules.rules
+        let snapshot = try fetchSnapshot(includeReviewed: rules.showReviewed)
+        let requests = timelineRequests(for: snapshot, shown: timelineKeys(for: snapshot, settings: rules))
         let timelines = try timelineCache.timelines(for: requests, viewer: snapshot.viewer) {
             try fetchTimelines($0, viewer: snapshot.viewer, reviewCounts: timelineReviewCounts(snapshot))
         }

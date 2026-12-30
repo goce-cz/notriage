@@ -83,7 +83,7 @@ private func limit(_ remaining: Int, resetAt minutes: Double, cost: Int = 1) -> 
         let doc = searchCountDocument()
         #expect(doc.contains("rateLimit { cost remaining resetAt }"))
         #expect(doc.contains("viewer { login }"))
-        #expect(doc.components(separatedBy: "search(type: ISSUE, first: 1,").count == 5)
+        #expect(doc.components(separatedBy: "search(type: ISSUE, first: 1,").count == 6)
         #expect(!doc.contains("nodes"))
     }
 

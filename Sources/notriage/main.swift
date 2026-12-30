@@ -3,7 +3,7 @@ import NotriageCore
 
 // Usage: notriage [--snapshot file.json] [--save file.json] [--json]
 //        notriage --cost [--syncs N] [--save file.json]
-//   --snapshot  read a saved snapshot instead of calling GitHub
+//   --snapshot  read a saved snapshot instead of calling GitHub (Reviewed stays empty: it needs the timelines)
 //   --save      write the fetched snapshot to a file
 //   --json      print the tabs as JSON instead of text
 //   --cost      run what one app sync runs (the snapshot, then the timelines of the entries in tabs) and print
@@ -30,15 +30,14 @@ func runCost(syncs: Int, savePath: String?) throws {
     for sync in 1...max(syncs, 1) {
         let (snapshot, snapshotCost, snapshotRequests) = try meter.measure { try fetchSnapshot() }
         if sync == 1, let savePath { try JSONEncoder.triage.encode(snapshot).write(to: URL(fileURLWithPath: savePath)) }
-        let shown = Set(triage(snapshot).values.flatMap { $0.map(\.key) })
-        let requests = timelineRequests(for: snapshot, shown: shown)
+        let requests = timelineRequests(for: snapshot, shown: timelineKeys(for: snapshot))
         let stale = cache.stale(requests, viewer: snapshot.viewer)
         let (_, timelineCost, timelineRequests) = try meter.measure {
             try cache.timelines(for: requests, viewer: snapshot.viewer) {
             try fetchTimelines($0, viewer: snapshot.viewer, reviewCounts: timelineReviewCounts(snapshot))
         }
         }
-        print("sync \(sync): \(snapshot.items.count) items, \(requests.count) entries in tabs")
+        print("sync \(sync): \(snapshot.items.count) items, \(requests.count) entries in tabs or possibly in Reviewed")
         print("  snapshot:  \(snapshotCost) points in \(snapshotRequests) GraphQL requests")
         print("  timelines: \(timelineCost) points in \(timelineRequests) GraphQL requests (\(stale.count) of \(requests.count) fetched, the rest cached)")
         print("  total:     \(snapshotCost + timelineCost) points")
@@ -91,7 +90,8 @@ do {
         let counts = option("--reviews").flatMap(Int.init).map { [ref.key: $0] } ?? [:]
         let events = try fetchTimelines([ref], viewer: "", reviewCounts: counts)[ref.key]
         guard let events else { print("no timeline returned"); exit(1) }
-        for e in events { print("\(ISO8601DateFormatter().string(from: e.at))  \(e.kind)  \(e.actor)  \(e.body?.count ?? 0) chars") }
+        for e in events { print("\(ISO8601DateFormatter().string(from: e.at))  \(e.kind)  \(e.actor)  \(e.body?.count ?? 0) chars"
+            + (e.place.map { "  \($0)" } ?? "") + (e.thread.map { " in a thread by \($0.startedBy)" } ?? "") + (e.isBot == true ? "  bot" : "")) }
         print("\(events.count) events")
         exit(0)
     }
@@ -102,13 +102,18 @@ do {
     }
     let snapshotPath = option("--snapshot"), savePath = option("--save"), asJSON = flag("--json")
     let snapshot: Snapshot
+    var timelines: [String: [TimelineEvent]] = [:]
     if let snapshotPath {
         snapshot = try JSONDecoder.triage.decode(Snapshot.self, from: Data(contentsOf: URL(fileURLWithPath: snapshotPath)))
     } else {
         snapshot = try fetchSnapshot()
+        // Only the timeline tells what belongs in Reviewed.
+        let maybe = timelineKeys(for: snapshot).subtracting(triage(snapshot).values.flatMap { $0.map(\.key) })
+        timelines = try fetchTimelines(timelineRequests(for: snapshot, shown: maybe).map(\.ref), viewer: snapshot.viewer,
+                                       reviewCounts: timelineReviewCounts(snapshot))
     }
     if let savePath { try JSONEncoder.triage.encode(snapshot).write(to: URL(fileURLWithPath: savePath)) }
-    let tabs = triage(snapshot)
+    let tabs = triage(snapshot, timelines: timelines)
     if asJSON {
         let out = Dictionary(uniqueKeysWithValues: tabs.map { ($0.key.rawValue, $0.value) })
         print(String(decoding: try JSONEncoder.triage.encode(out), as: UTF8.self))

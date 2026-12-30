@@ -102,8 +102,8 @@ private let actorFields = "actor { login }"
 private func reviewsConnection(last: Int, before cursor: String?) -> String {
     let before = cursor.map { ", before: \(gqlString($0))" } ?? ""
     return "reviews(last: \(last)\(before)) { pageInfo { hasPreviousPage startCursor } nodes { "
-        + "id url state body submittedAt createdAt author { login } "
-        + "comments(first: \(reviewCommentsPerReview)) { totalCount nodes { id url body createdAt author { login } } } } }"
+        + "id url state body submittedAt createdAt author { __typename login } "
+        + "comments(first: \(reviewCommentsPerReview)) { totalCount nodes { id url body createdAt author { __typename login } replyTo { id author { login } } } } } }"
 }
 
 private let timelineFragments = """
@@ -113,7 +113,7 @@ fragment TimelinePR on PullRequest {
     pageInfo { hasPreviousPage }
     nodes {
       __typename
-      ... on IssueComment { id url body createdAt author { login } }
+      ... on IssueComment { id url body createdAt author { __typename login } }
       ... on ReviewRequestedEvent { id createdAt \(actorFields) requestedReviewer { __typename ... on User { login } ... on Bot { login } ... on Mannequin { login } ... on Team { slug organization { login } } } }
       ... on HeadRefForcePushedEvent { id createdAt \(actorFields) }
       ... on MergedEvent { id createdAt url \(actorFields) }
@@ -137,7 +137,7 @@ fragment TimelineIssue on Issue {
     pageInfo { hasPreviousPage }
     nodes {
       __typename
-      ... on IssueComment { id url body createdAt author { login } }
+      ... on IssueComment { id url body createdAt author { __typename login } }
       ... on ClosedEvent { id createdAt url \(actorFields) }
       ... on ReopenedEvent { id createdAt \(actorFields) }
     }
@@ -199,6 +199,9 @@ struct TLComment: Decodable {
     var body: String?
     var createdAt: Date?
     var author: Login?
+    /// The thread's first comment (GitHub keeps every reply attached to it); nil for that comment itself.
+    var replyTo: Root?
+    struct Root: Decodable { var id: String; var author: Login? }
 }
 
 struct TLReview: Decodable {
@@ -351,7 +354,8 @@ func timelineEvents(_ item: TLItem, ref: TimelineRef, viewer: String) -> [Timeli
                 case "CHANGES_REQUESTED":
                     reviewEvents.append(TimelineEvent(id: review.id, kind: .changesRequested, actor: actor, at: at, body: body, url: review.url))
                 case "COMMENTED":
-                    if let body { reviewEvents.append(TimelineEvent(id: review.id, kind: .comment, actor: actor, at: at, body: body, url: review.url)) }
+                    if let body { reviewEvents.append(TimelineEvent(id: review.id, kind: .comment, actor: actor, at: at, body: body, url: review.url,
+                                                                              place: .review, isBot: review.author?.isBot)) }
                 default:
                     break // DISMISSED: the verdict no longer stands; its inline comments still count
                 }
@@ -362,7 +366,10 @@ func timelineEvents(_ item: TLItem, ref: TimelineRef, viewer: String) -> [Timeli
             }
             for comment in comments {
                 guard let body = cleanMarkdownBody(comment.body), let at = comment.createdAt ?? at else { continue }
-                reviewEvents.append(TimelineEvent(id: comment.id, kind: .comment, actor: comment.author?.login ?? "ghost", at: at, body: body, url: comment.url))
+                let thread = comment.replyTo.map { CommentThread(id: $0.id, startedBy: $0.author?.login ?? "ghost") }
+                reviewEvents.append(TimelineEvent(id: comment.id, kind: .comment, actor: comment.author?.login ?? "ghost", at: at, body: body, url: comment.url,
+                                                  place: thread == nil ? .threadStart : .threadReply, thread: thread,
+                                                  publishedAt: review.submittedAt.flatMap { $0 > at ? $0 : nil }, isBot: comment.author?.isBot))
             }
         }
         if reviews.truncated {
@@ -448,7 +455,8 @@ private func timelineEvent(_ node: TLNode, viewer: String) -> TimelineEvent? {
     switch node.__typename {
     case "IssueComment":
         guard let body = cleanMarkdownBody(node.body) else { return nil }
-        return TimelineEvent(id: id, kind: .comment, actor: node.author?.login ?? "ghost", at: at, body: body, url: node.url)
+        return TimelineEvent(id: id, kind: .comment, actor: node.author?.login ?? "ghost", at: at, body: body, url: node.url,
+                             place: .conversation, isBot: node.author?.isBot)
     case "ReviewRequestedEvent":
         return TimelineEvent(id: id, kind: .reviewRequested, actor: actor, at: at, detail: requestedDetail(node.requestedReviewer, viewer: viewer))
     case "HeadRefForcePushedEvent":

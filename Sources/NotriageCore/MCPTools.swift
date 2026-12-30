@@ -49,7 +49,8 @@ public final class MCPTools: Sendable {
                 "description": """
                     Lists the GitHub pull requests and issues currently in the user's Notriage inbox: the entries the app shows \
                     after its rules, snoozes and done marks, grouped by tab (direct = review asked of the user by name, team = \
-                    review asked of one of the user's teams, mine = the user's own pull requests needing action, assigned, \
+                    review asked of one of the user's teams, reviewed = a pull request the user \
+                    reviewed where someone replied in the user's thread or commented since, mine = the user's own pull requests needing action, assigned, \
                     mention). Each entry has a stable `key` (owner/repo#number) to pass to the other tools, the reason it is \
                     listed, its URL and last update; `back_from_snooze: true` marks one whose snooze ran out with nothing new since. \
                     Also returns the snooze options from the user's settings. Read-only. \
@@ -90,7 +91,8 @@ public final class MCPTools: Sendable {
                 "title": "Mark inbox entries done",
                 "description": """
                     Marks entries done in Notriage, the same as Backspace in the app: they leave the inbox until someone \
-                    else acts on them on GitHub (a new comment, review or push by another person brings an entry back). \
+                    else acts on them on GitHub (a new comment, review or push by another person brings an entry back; in the reviewed tab only a \
+                    reply in the user's thread, a top-level comment or a mention does). \
                     \(local) Can be reverted with `undo`.
                     """,
                 "inputSchema": [
@@ -180,7 +182,7 @@ public final class MCPTools: Sendable {
         let listing = try await inbox.list(tab: onlyTab, includeSnoozed: includeSnoozed)
 
         var tabs: [[String: Any]] = []
-        for tab in Tab.allCases where onlyTab == nil || onlyTab == tab {
+        for tab in listing.tabs where onlyTab == nil || onlyTab == tab {
             let entries = listing.entries.filter { $0.tab == tab }.map(entryJSON)
             tabs.append(["tab": tab.rawValue, "title": tab.title, "count": entries.count, "entries": entries])
         }

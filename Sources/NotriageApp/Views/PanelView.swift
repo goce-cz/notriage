@@ -223,33 +223,50 @@ struct ErrorLine: View {
     }
 }
 
+/// The tabs on one line. When they do not fit (six tabs, large counts) they move closer together, then the text gets
+/// smaller; a title never wraps. The size depends on neither the selection nor a running sync, so nothing jumps.
 struct TabBar: View {
     let model: PanelModel
     @Environment(\.palette) private var p
 
     var body: some View {
+        ViewThatFits(in: .horizontal) {
+            bar(font: 13, gap: 6, inset: 10)
+            bar(font: 13, gap: 4, inset: 6)
+            bar(font: 12, gap: 4, inset: 5)
+            bar(font: 11, gap: 3, inset: 3)
+        }
+        .padding(.vertical, 8).padding(.horizontal, 10)
+        .overlay(alignment: .bottom) { Rectangle().fill(p.line).frame(height: 1) }
+    }
+
+    private func bar(font: CGFloat, gap: CGFloat, inset: CGFloat) -> some View {
         HStack(spacing: 2) {
-            ForEach(TriageTab.allCases, id: \.self) { tab in
+            ForEach(model.tabs, id: \.self) { tab in
                 let on = tab == model.ui.tab
                 let n = model.entries(tab).count
-                HStack(spacing: 6) {
-                    Text(tab.title).font(.system(size: 13, weight: on ? .semibold : .regular)).foregroundStyle(on ? p.t1 : p.t2)
+                HStack(spacing: gap) {
+                    Text(tab.title).font(.system(size: font, weight: .semibold)).hidden()   // the width when selected
+                        .overlay(alignment: .leading) {
+                            Text(tab.title).font(.system(size: font, weight: on ? .semibold : .regular)).foregroundStyle(on ? p.t1 : p.t2)
+                                .fixedSize()
+                        }
                     if n > 0 {
                         Text("\(n)").font(.system(size: 11, weight: .medium)).monospacedDigit().foregroundStyle(on ? p.t1 : p.t2)
-                            .padding(.horizontal, 6).padding(.vertical, 1)
+                            .padding(.horizontal, gap).padding(.vertical, 1)
                             .background(Capsule().fill(p.chip))
                     }
                 }
-                .padding(.vertical, 6).padding(.horizontal, 10)
+                .lineLimit(1).fixedSize()
+                .padding(.vertical, 6).padding(.horizontal, inset)
                 .background(RoundedRectangle(cornerRadius: 7).fill(on ? p.sel : Color.clear))
                 .contentShape(Rectangle())
                 .onTapGesture { model.selectTab(tab) }
             }
             Spacer(minLength: 0)
-            if model.isLoading && !model.isSyncing { ProgressView().controlSize(.mini).padding(.trailing, 6) }
+            Color.clear.frame(width: 16, height: 16)
+                .overlay { if model.isLoading && !model.isSyncing { ProgressView().controlSize(.mini) } }
         }
-        .padding(.vertical, 8).padding(.horizontal, 10)
-        .overlay(alignment: .bottom) { Rectangle().fill(p.line).frame(height: 1) }
     }
 }
 

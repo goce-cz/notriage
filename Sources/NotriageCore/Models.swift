@@ -109,11 +109,12 @@ public struct Snapshot: Codable, Equatable, Sendable {
 }
 
 public enum Tab: String, Codable, CaseIterable, Sendable {
-    case direct, team, mine, assigned, mention
+    case direct, team, reviewed, mine, assigned, mention
     public var title: String {
         switch self {
         case .direct: return "Asked of you"
         case .team: return "Team"
+        case .reviewed: return "Reviewed"
         case .mine: return "Your PRs"
         case .assigned: return "Assigned"
         case .mention: return "Mentions"
@@ -134,8 +135,11 @@ public struct Entry: Codable, Equatable, Sendable {
     public var reason: String            // the grey sentence, e.g. "mkral asked for your review"
     public var tone: Tone
     public var updatedAt: Date
-    public init(tab: Tab, repo: String, number: Int, title: String, url: String, reason: String, tone: Tone, updatedAt: Date) {
-        self.tab = tab; self.repo = repo; self.number = number; self.title = title; self.url = url; self.reason = reason; self.tone = tone; self.updatedAt = updatedAt
+    /// Reviewed only: the latest event that counts there. A done entry comes back for a later one and for nothing else
+    /// (`doneStillHides`). nil in the other tabs, where anyone else's activity brings an entry back.
+    public var newsAt: Date?
+    public init(tab: Tab, repo: String, number: Int, title: String, url: String, reason: String, tone: Tone, updatedAt: Date, newsAt: Date? = nil) {
+        self.tab = tab; self.repo = repo; self.number = number; self.title = title; self.url = url; self.reason = reason; self.tone = tone; self.updatedAt = updatedAt; self.newsAt = newsAt
     }
     public var ref: String { "\(repo) #\(number)" }
 }

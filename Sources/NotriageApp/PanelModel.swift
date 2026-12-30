@@ -277,6 +277,8 @@ final class PanelModel {
     var timeFormat: TimeFormat { TimeFormat(now: clock()) }
     var canUndo: Bool { !undoStack.isEmpty }
     var totalCount: Int { visible.values.reduce(0) { $0 + $1.count } }
+    /// The tabs of the strip: Reviewed only while it is on in settings.
+    var tabs: [TriageTab] { settings.rules.tabs }
     func entries(_ tab: TriageTab) -> [Entry] { visible[tab] ?? [] }
     var optionLabels: [String] { options.map(\.label) }
 
@@ -449,7 +451,7 @@ final class PanelModel {
         if ui.setAsideOpen { for a in setAside where hasHidden(a.key) { collapsible.insert(a.key) } }
         return NavContext(entries: visible.mapValues { $0.map(\.key) }, optionCount: options.count, collapsible: collapsible,
                           startHere: startHere.map(\.target), setAside: Dictionary(grouping: allSetAside, by: \.entry.tab).mapValues { $0.map(\.key) }, addressAvailable: addressAvailable,
-                          copyAvailable: copyAvailable)
+                          copyAvailable: copyAvailable, tabs: tabs)
     }
 
     /// "Address with agent" is a step on the slide axis: on in settings, with a provider available.
@@ -526,7 +528,7 @@ final class PanelModel {
 
     private func recompute(schedule: Bool = true) {
         guard let data else { visible = [:]; unfiltered = [:]; return }
-        unfiltered = hide(triage(data.snapshot, settings: settings.rules), data.snapshot, states, clock(), settings, data.timelines)
+        unfiltered = hide(triage(data.snapshot, settings: settings.rules, timelines: data.timelines), data.snapshot, states, clock(), settings, data.timelines)
         applyInsights()
         if schedule { scheduleInsights() }
     }
@@ -1268,7 +1270,7 @@ final class PanelModel {
 
     /// The tabs as the rules place them now (before snooze and done), in display order. Nil before the first load.
     private var triagedNow: [TriageTab: [Entry]]? {
-        data.map { triage($0.snapshot, settings: settings.rules) }
+        data.map { triage($0.snapshot, settings: settings.rules, timelines: $0.timelines) }
     }
 
     private func requireData() throws -> PanelData {
@@ -1309,7 +1311,7 @@ final class PanelModel {
             }
         }
         return MCPInboxListing(viewer: data.snapshot.viewer, syncedAt: loadedAt ?? data.snapshot.fetchedAt, entries: out,
-                               snoozeOptions: makeOptions(now, settings.snooze))
+                               snoozeOptions: makeOptions(now, settings.snooze), tabs: tabs)
     }
 
     /// `get_entry`: one entry the rules place in a tab, with its loaded timeline; nil when the rules do not list it.

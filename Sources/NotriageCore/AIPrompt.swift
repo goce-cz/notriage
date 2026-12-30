@@ -366,6 +366,7 @@ func aiSystemPrompt(_ f: AIPrompt.Features) -> String {
 
     HOW TO READ DATA: Each entry starts with its key in square brackets, e.g. [owner/repo#12]. tab tells why it is on the list: \
     direct = the viewer's review was requested by name; team = a review was requested from one of the viewer's teams; \
+    reviewed = a pull request the viewer already reviewed where someone replied in the viewer's review thread or commented since; \
     mine = the viewer's own pull request; assigned = assigned to the viewer; mention = the viewer or their team was mentioned. \
     tone: review = waiting for the viewer's review, blocked = the viewer's PR is blocked, ready = ready to merge, neutral = other. \
     "you" always means the viewer. "(bot)" marks automated accounts; their activity is usually noise. \

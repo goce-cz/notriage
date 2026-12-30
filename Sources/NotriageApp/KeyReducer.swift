@@ -165,6 +165,8 @@ struct NavContext: Equatable {
     var addressAvailable = false
     /// "Copy for agent" is the step after address (the first one without a provider): Address on in settings.
     var copyAvailable = false
+    /// The tabs there are, in display order.
+    var tabs = TriageTab.allCases
     /// The steps left of rest, nearest first.
     var leftActions: [LeftStep] { LeftStep.available(address: addressAvailable, copy: copyAvailable) }
     /// How many steps left of rest exist.
@@ -209,7 +211,7 @@ enum KeyReducer {
             }
             s.focus = list[max(0, min(list.count - 1, i + (key == .down ? 1 : -1)))]
         case .nextTab, .prevTab:
-            let all = TriageTab.allCases
+            let all = ctx.tabs
             let i = all.firstIndex(of: s.tab) ?? 0
             let d = key == .nextTab ? 1 : -1
             switchTab(&s, to: all[(i + d + all.count) % all.count])
@@ -422,6 +424,12 @@ enum KeyReducer {
     /// one of its rows (while expanded). When it does not, the first entry of the tab (nil when the tab is empty).
     static func normalized(_ state: UIState, _ ctx: NavContext) -> UIState {
         var s = state
+        // The active tab went (switched off in settings): the first tab with something in it.
+        if !ctx.tabs.contains(s.tab), let tab = ctx.tabs.first(where: { !ctx.keys($0).isEmpty }) ?? ctx.tabs.first {
+            switchTab(&s, to: tab)
+            s.focus = nil
+            s.slide = 0
+        }
         let aside = ctx.aside(s.tab)
         if aside.isEmpty { s.setAsideOpen = false }
         let keys = ctx.keys(s.tab)

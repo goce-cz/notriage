@@ -166,7 +166,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         rules.rules = new.rules
         let appeared = model.updateSettings(new)
         // An entry shown only since this change may have no timeline yet: fetch in the background (live only).
-        if !isDemo, !model.keysWithoutTimeline(appeared).isEmpty { model.refresh() }
+        // Reviewed switched on: its search was not made so far.
+        let reviewedOn = new.rules.showReviewed && !old.rules.showReviewed
+        if !isDemo, reviewedOn || !model.keysWithoutTimeline(appeared).isEmpty { model.refresh() }
         if old.sync.clampedIntervalSeconds != new.sync.clampedIntervalSeconds { scheduleRefreshTimer() }
         if old.notifications.bannersEnabled != new.notifications.bannersEnabled { notifier.setEnabled(new.notifications.bannersEnabled) }
         notifier.setAIBanners(new.aiWritesBanners)

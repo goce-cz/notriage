@@ -44,7 +44,8 @@ public actor MCPMemoryInbox: MCPInbox {
                 }
             }
         }
-        return MCPInboxListing(viewer: snapshot.viewer, syncedAt: snapshot.fetchedAt, entries: out, snoozeOptions: v.options)
+        return MCPInboxListing(viewer: snapshot.viewer, syncedAt: snapshot.fetchedAt, entries: out, snoozeOptions: v.options,
+                               tabs: settings.rules.tabs)
     }
 
     public func entry(key: String) throws -> MCPInboxEntryDetail? {
@@ -137,7 +138,7 @@ struct InboxView {
 
     init(snapshot: Snapshot, timelines: [String: [TimelineEvent]], settings: Settings, states: [String: ItemState], now: Date) {
         self.snapshot = snapshot; self.timelines = timelines; self.settings = settings; self.states = states; self.now = now
-        triaged = triage(snapshot, settings: settings.rules)
+        triaged = triage(snapshot, settings: settings.rules, timelines: timelines)
         visible = applyState(triaged, snapshot: snapshot, states: states, now: now, settings: settings, timelines: timelines)
         options = snoozeOptions(settings.snooze, now: now)
     }

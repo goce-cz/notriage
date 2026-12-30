@@ -47,7 +47,10 @@ public struct MCPInboxListing: Sendable {
     public var entries: [MCPInboxEntry]
     /// The snooze options as the panel would offer them now (`snoozeOptions(settings.snooze, now:)`).
     public var snoozeOptions: [SnoozeOption]
-    public init(viewer: String, syncedAt: Date?, entries: [MCPInboxEntry], snoozeOptions: [SnoozeOption]) {
+    /// The tabs that exist with the user's settings, in order.
+    public var tabs: [Tab]
+    public init(viewer: String, syncedAt: Date?, entries: [MCPInboxEntry], snoozeOptions: [SnoozeOption], tabs: [Tab] = Tab.allCases) {
+        self.tabs = tabs
         self.viewer = viewer; self.syncedAt = syncedAt; self.entries = entries; self.snoozeOptions = snoozeOptions
     }
 }

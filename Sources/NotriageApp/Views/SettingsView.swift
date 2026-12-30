@@ -189,6 +189,8 @@ private struct ReviewsSection: View {
             ToggleRow("Count comments as picking up", "A teammate's comment-only review counts as taking the request.",
                       c.binding(\.rules.teamCommentCountsAsPickedUp))
                 .disabled(!SettingsUI.commentCountsEnabled(c.settings.rules))
+            ToggleRow("Show PRs I reviewed", "The Reviewed tab: someone replied in your review thread or commented since your review.",
+                      c.binding(\.rules.showReviewed))
         }
     }
 }

@@ -58,6 +58,14 @@ enum DemoData {
             Item(repo: "acme/api", number: 870, title: "Refactor billing retries", url: url("acme/api", 870), author: "dkovar",
                  updatedAt: at(0, "06:30"), assignees: [viewer], reviewDecision: .approved, checks: .success,
                  reviews: [Review(author: viewer, state: .approved, submittedAt: at(1, "14:00"))]),
+            // Reviewed: the conversation went on since your review.
+            Item(repo: "acme/api", number: 905, title: "Cache exchange rates for an hour", url: url("acme/api", 905), author: "tnovak",
+                 updatedAt: at(0, "11:45"), reviewDecision: .changesRequested, checks: .success,
+                 reviews: [Review(author: viewer, state: .changesRequested, submittedAt: at(1, "15:10")),
+                           Review(author: "lhorak", state: .commented, submittedAt: at(0, "11:32"))]),
+            Item(repo: "acme/web", number: 1469, title: "Keyboard navigation in the order table", url: url("acme/web", 1469), author: "pvesela",
+                 updatedAt: at(0, "10:35"), reviewDecision: .approved, checks: .success,
+                 reviews: [Review(author: viewer, state: .approved, submittedAt: at(1, "13:20"))]),
             // Your PRs
             Item(repo: "acme/api", number: 897, title: "Idempotency keys for payment webhooks", url: url("acme/api", 897), author: viewer,
                  updatedAt: at(0, "12:07"), reviewDecision: .changesRequested, checks: .success, mergeable: true,
@@ -100,8 +108,9 @@ enum DemoData {
         ]
     }
 
-    private static func ev(_ id: String, _ kind: TimelineKind, _ actor: String, _ d: Int, _ t: String, body: String? = nil, detail: String? = nil) -> TimelineEvent {
-        TimelineEvent(id: id, kind: kind, actor: actor, at: at(d, t), body: body, detail: detail)
+    private static func ev(_ id: String, _ kind: TimelineKind, _ actor: String, _ d: Int, _ t: String, body: String? = nil, detail: String? = nil,
+                           place: CommentPlace? = nil, thread: CommentThread? = nil, isBot: Bool? = nil) -> TimelineEvent {
+        TimelineEvent(id: id, kind: kind, actor: actor, at: at(d, t), body: body, detail: detail, place: place, thread: thread, isBot: isBot)
     }
 
     static var timelines: [String: [TimelineEvent]] {
@@ -150,6 +159,22 @@ enum DemoData {
                 ev("c2a", .reviewRequested, "dkovar", 1, "15:20", detail: "@acme/platform"),
                 ev("c2b", .pushed, "dkovar", 1, "17:30", detail: "3 commits"),
                 ev("c2c", .ciPassed, "ghost", 1, "17:45"),
+            ],
+            "acme/api#905": [
+                ev("r1", .comment, viewer, 1, "15:10", body: "What happens when the provider is down as the hour runs out? I would serve the old rate for a while.",
+                   place: .threadStart),
+                ev("r2", .changesRequested, viewer, 1, "15:10"),
+                ev("r3", .comment, "lhorak", 0, "11:32", body: "Agreed. Finance is fine with a rate up to a day old, as long as we log it.",
+                   place: .threadReply, thread: CommentThread(id: "r1", startedBy: viewer)),
+                ev("r4", .pushed, "tnovak", 0, "11:40", detail: "1 commit"),
+                ev("r5", .ciPassed, "ghost", 0, "11:45"),
+            ],
+            "acme/web#1469": [
+                ev("q1", .approved, viewer, 1, "13:20"),
+                ev("q2", .comment, "netlify", 1, "13:31", body: "Deploy preview is ready.", place: .conversation, isBot: true),
+                ev("q3", .comment, "pvesela", 0, "10:12", body: "Before I merge: should Home and End jump to the first and last row, or to the first and last cell?",
+                   place: .conversation),
+                ev("q4", .comment, "mkral", 0, "10:35", body: "First and last cell, with Cmd for the row. That is how spreadsheets do it.", place: .conversation),
             ],
             "acme/api#897": [
                 ev("e0", .pushed, viewer, 1, "18:00", detail: "1 commit"),

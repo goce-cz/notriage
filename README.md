@@ -56,6 +56,24 @@ open notriage/dist/Notriage.app --args --demo
 | Cmd+Z | undo |
 | Space | expand earlier events |
 
+## Tabs
+
+An entry is in one tab only: the first of these that fits.
+
+| Tab | What is in it |
+|---|---|
+| Asked of you | pull requests where your review is requested by name |
+| Team | a review is requested from one of your teams and no teammate has picked it up |
+| Reviewed | pull requests you reviewed where the conversation went on: since your last review or comment, someone replied in a review thread you started or wrote a top-level comment |
+| Your PRs | your own pull requests that need you: changes requested, failing CI, open threads, ready to merge |
+| Assigned | other people's issues and pull requests assigned to you |
+| Mentions | unread mentions of you or your team that are in no other tab |
+
+Reviewed ignores pushes, CI, other people's reviews, replies in threads others started, drafts and comments by bot
+accounts. A pull request with nothing that counts is not in the tab. After Done an entry there comes back only for the next reply or
+comment that counts, or when someone mentions you by name; in the other tabs anyone else's activity brings it back. The tab
+sends no banners of its own. Settings, Reviews, "Show PRs I reviewed" turns it off, and its GitHub search with it.
+
 There is also a command-line version that prints the tabs: `./bin/notriage`.
 
 ## AI summaries (optional)

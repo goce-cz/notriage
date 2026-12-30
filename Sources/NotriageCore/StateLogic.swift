@@ -79,7 +79,8 @@ private func snoozeLabel(_ until: Date, today: Date, calendar: Calendar, hour: I
 /// - done: `doneAt != nil` and nothing new by someone else since it was marked done (`doneStillHides`):
 ///   with a timeline for the entry in `timelines`, no event after `doneAt` by anyone but the viewer (the viewer's own
 ///   comments, pushes and reviews do not bring it back; bots and the derived CI events do); with no timeline for the
-///   entry (or `timelines == nil`), `entry.updatedAt <= doneAt`;
+///   entry (or `timelines == nil`), `entry.updatedAt <= doneAt`. An entry in Reviewed comes back only for what counts
+///   there (`Entry.newsAt`), not for a push or CI;
 /// - snoozed: `snoozedUntil > now` and none of the wake rules fired:
 ///   a. a ReviewRequest event for the viewer (case-insensitive) with `at > snoozedAt`;
 ///   b. a direct mention with the same key and `updatedAt > snoozedAt`;
@@ -108,6 +109,7 @@ public func applyState(_ tabs: [Tab: [Entry]], snapshot: Snapshot, states: [Stri
 /// there is none; then GitHub's `updatedAt` decides, which also moves on the viewer's own activity.
 public func doneStillHides(_ entry: Entry, doneAt: Date, timeline: [TimelineEvent]?, viewer: String, settings: Settings.Done) -> Bool {
     guard settings.reappearOnNewActivity else { return true }
+    if let newsAt = entry.newsAt { return newsAt <= doneAt }
     if let timeline { return !hasOthersActivity(timeline, after: doneAt, viewer: viewer) }
     return entry.updatedAt <= doneAt
 }

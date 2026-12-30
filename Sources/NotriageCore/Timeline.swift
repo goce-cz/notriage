@@ -13,6 +13,21 @@ public enum TimelineKind: String, Codable, Sendable {
     case merged, closed, reopened, readyForReview
 }
 
+/// Where a comment was made.
+public enum CommentPlace: String, Codable, Sendable {
+    case conversation   // top-level comment of the pull request or issue
+    case review         // the text of a review
+    case threadStart    // the first comment of a review thread
+    case threadReply    // a reply in a review thread; `TimelineEvent.thread` is set
+}
+
+/// The review thread a reply belongs to.
+public struct CommentThread: Codable, Equatable, Sendable {
+    public var id: String             // node id of the thread's first comment
+    public var startedBy: String      // its author; "ghost" when unknown
+    public init(id: String, startedBy: String) { self.id = id; self.startedBy = startedBy }
+}
+
 public struct TimelineEvent: Codable, Equatable, Sendable, Identifiable {
     public var id: String
     public var kind: TimelineKind
@@ -24,9 +39,18 @@ public struct TimelineEvent: Codable, Equatable, Sendable, Identifiable {
     public var body: String?
     public var detail: String?
     public var url: String?           // web link to the event, when GitHub gives one
-    public init(id: String, kind: TimelineKind, actor: String, at: Date, body: String? = nil, detail: String? = nil, url: String? = nil) {
+    public var place: CommentPlace?   // comments only
+    public var thread: CommentThread?
+    /// When others could first read an inline comment: its review's submission. Set only when that is later than `at`
+    /// (the comment was drafted in a pending review).
+    public var publishedAt: Date?
+    public var isBot: Bool?           // the actor is a bot account; nil when not known
+    public init(id: String, kind: TimelineKind, actor: String, at: Date, body: String? = nil, detail: String? = nil, url: String? = nil,
+                place: CommentPlace? = nil, thread: CommentThread? = nil, publishedAt: Date? = nil, isBot: Bool? = nil) {
         self.id = id; self.kind = kind; self.actor = actor; self.at = at; self.body = body; self.detail = detail; self.url = url
+        self.place = place; self.thread = thread; self.publishedAt = publishedAt; self.isBot = isBot
     }
+    public var visibleAt: Date { publishedAt ?? at }
 }
 
 /// The request for one item's timeline.

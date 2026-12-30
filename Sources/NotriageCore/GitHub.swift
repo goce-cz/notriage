@@ -48,11 +48,14 @@ public enum GitHubError: Error, CustomStringConvertible {
 ///
 /// Throws `GitHubError.rateLimited` without asking GitHub when the last known allowance is below
 /// `rateLimitReserve` and the window has not reset yet.
-public func fetchSnapshot(searchPageSize: Int = 50, nestedPageSize: Int = 100, threadPageSize: Int = 10) throws -> Snapshot {
+///
+/// `includeReviewed: false` leaves out the search for pull requests the viewer reviewed (the Reviewed tab). Those come
+/// without review threads: the timeline, which is read anyway, says who replied where.
+public func fetchSnapshot(includeReviewed: Bool = true, searchPageSize: Int = 50, nestedPageSize: Int = 100, threadPageSize: Int = 10) throws -> Snapshot {
     try checkRateLimitAllowance()
     let clamp = { (n: Int) in min(max(n, 1), 100) }
     let sizes = PageSizes(search: clamp(searchPageSize), nested: clamp(nestedPageSize), threads: clamp(threadPageSize))
-    let search = try runSearches(sizes)
+    let search = try runSearches(sizes, includeReviewed: includeReviewed)
     let items = search.items
     let teamMembers = fetchTeamMembers(for: items)
     let mentions = try fetchMentions(items: items)
@@ -214,7 +217,14 @@ private let searchQueries: [(alias: String, query: String)] = [
     ("team", "is:open is:pr draft:false archived:false review-requested:@me -user-review-requested:@me"),
     ("mine", "is:open is:pr archived:false author:@me"),
     ("assigned", "is:open archived:false assignee:@me -author:@me"),
+    // Last: a result another search also has is taken from there, with its review threads.
+    (reviewedAlias, "is:open is:pr draft:false archived:false reviewed-by:@me -author:@me"),
 ]
+private let reviewedAlias = "reviewed"
+
+private func activeSearches(includeReviewed: Bool) -> [(alias: String, query: String)] {
+    includeReviewed ? searchQueries : searchQueries.filter { $0.alias != reviewedAlias }
+}
 
 /// A GraphQL string literal.
 func gqlString(_ s: String) -> String {
@@ -243,7 +253,7 @@ private func timelineConnection(_ size: Int, after cursor: String?) -> String {
     "timelineItems(first: \(size)\(afterArgument(cursor)), itemTypes: [REVIEW_REQUESTED_EVENT]) { nodes { ... on ReviewRequestedEvent { createdAt \(reviewerFields) } } \(pageInfoFields) }"
 }
 
-private func searchFragments(_ sizes: PageSizes) -> String {
+private func searchFragments(_ sizes: PageSizes, threads: Bool) -> String {
     let nested = sizes.nested
     return """
     fragment PR on PullRequest {
@@ -259,7 +269,7 @@ private func searchFragments(_ sizes: PageSizes) -> String {
       \(requestsConnection(nested, after: nil))
       \(timelineConnection(nested, after: nil))
       \(reviewsConnection(nested, after: nil))
-      \(threadsConnection(sizes.threads, after: nil))
+      \(threads ? threadsConnection(sizes.threads, after: nil) : "")
     }
     fragment Iss on Issue {
       number title url updatedAt
@@ -271,9 +281,9 @@ private func searchFragments(_ sizes: PageSizes) -> String {
 }
 
 /// The viewer and the number of results of each search: one connection request per search, so it costs 1.
-func searchCountDocument() -> String {
+func searchCountDocument(includeReviewed: Bool = true) -> String {
     var lines = ["query {", "  \(rateLimitField)", "  viewer { login }"]
-    for search in searchQueries {
+    for search in activeSearches(includeReviewed: includeReviewed) {
         lines.append("  \(search.alias): search(type: ISSUE, first: 1, query: \(gqlString(search.query))) { issueCount }")
     }
     lines.append("}")
@@ -281,14 +291,14 @@ func searchCountDocument() -> String {
 }
 
 /// One request for the next page of each given search, `first` results each.
-private func searchDocument(_ pages: [(alias: String, query: String, cursor: String?, first: Int)], sizes: PageSizes) -> String {
+func searchDocument(_ pages: [(alias: String, query: String, cursor: String?, first: Int)], sizes: PageSizes) -> String {
     var lines = ["query {", "  \(rateLimitField)"]
     for page in pages {
         lines.append("  \(page.alias): search(type: ISSUE, first: \(page.first)\(afterArgument(page.cursor)), query: \(gqlString(page.query))) "
                      + "{ issueCount nodes { __typename ...PR ...Iss } \(pageInfoFields) }")
     }
     lines.append("}")
-    return lines.joined(separator: "\n") + "\n" + searchFragments(sizes)
+    return lines.joined(separator: "\n") + "\n" + searchFragments(sizes, threads: pages.contains { $0.alias != reviewedAlias })
 }
 
 /// How many results to ask for: what the search still has by its last count, at least 1, at most `pageSize`.
@@ -319,6 +329,7 @@ private struct SearchCountData: Decodable {
     var team: Count?
     var mine: Count?
     var assigned: Count?
+    var reviewed: Count?
 
     func count(for alias: String) -> Int? {
         switch alias {
@@ -326,6 +337,7 @@ private struct SearchCountData: Decodable {
         case "team": return team?.issueCount
         case "mine": return mine?.issueCount
         case "assigned": return assigned?.issueCount
+        case reviewedAlias: return reviewed?.issueCount
         default: return nil
         }
     }
@@ -337,6 +349,7 @@ private struct SearchData: Decodable {
     var team: SearchResult?
     var mine: SearchResult?
     var assigned: SearchResult?
+    var reviewed: SearchResult?
 
     func result(for alias: String) -> SearchResult? {
         switch alias {
@@ -344,6 +357,7 @@ private struct SearchData: Decodable {
         case "team": return team
         case "mine": return mine
         case "assigned": return assigned
+        case reviewedAlias: return reviewed
         default: return nil
         }
     }
@@ -359,7 +373,13 @@ private struct PullRequestPagesData: Decodable {
     var node: PullRequestPages?
 }
 
-struct Login: Decodable { var login: String }
+struct Login: Decodable {
+    var login: String
+    /// Asked for only where it matters (timeline comments): "User", "Bot", ...
+    var __typename: String?
+    /// A bot account: GitHub's type (GraphQL leaves "[bot]" off the login), or the login as REST writes it.
+    var isBot: Bool { __typename == "Bot" || login.lowercased().hasSuffix("[bot]") }
+}
 struct Nodes<T: Decodable>: Decodable {
     var nodes: [T?]?
     var all: [T] { (nodes ?? []).compactMap { $0 } }
@@ -568,7 +588,7 @@ func throwIfRateLimited(_ text: String?) throws {
     throw GitHubError.rateLimited(resetAt: reset, exhausted: true)
 }
 
-private func runSearches(_ sizes: PageSizes) throws -> (viewer: String, items: [Item]) {
+private func runSearches(_ sizes: PageSizes, includeReviewed: Bool) throws -> (viewer: String, items: [Item]) {
     struct SearchProgress {
         var alias: String
         var query: String
@@ -577,10 +597,10 @@ private func runSearches(_ sizes: PageSizes) throws -> (viewer: String, items: [
         var issueCount = 0
         var nodes: [SearchNode] = []
     }
-    var searches = searchQueries.map { SearchProgress(alias: $0.alias, query: $0.query) }
+    var searches = activeSearches(includeReviewed: includeReviewed).map { SearchProgress(alias: $0.alias, query: $0.query) }
 
     // The viewer and how many results each search has, so each page asks for no more than that.
-    let counts = try runGraphQL(searchCountDocument(), as: SearchCountData.self, isUsable: { $0.viewer != nil })
+    let counts = try runGraphQL(searchCountDocument(includeReviewed: includeReviewed), as: SearchCountData.self, isUsable: { $0.viewer != nil })
     let viewer = counts.viewer?.login
     for index in searches.indices {
         // A count that came back null (its error was already printed) is fetched with a full page.

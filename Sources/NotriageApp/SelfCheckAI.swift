@@ -447,7 +447,7 @@ extension SelfCheck {
         check(m.states[a]?.snoozedUntil == pick.until && m.toast?.text == "Snoozed until \(inSentence(pick.label))", "enter confirms the snooze")
         check(m.setAside.count == 2 && !m.setAside.contains { $0.key == a } && m.ui.focus == .setAside(b) && m.ui.slide == 0, "snoozed: leaves the list and the count, next card focused")
         let counts = TriageTab.allCases.map { m.entries($0).count }
-        check(counts == [2, 6, 3, 2, 2], "tab counts unchanged by a set-aside snooze \(counts)")
+        check(counts == [2, 6, 2, 3, 2, 2], "tab counts unchanged by a set-aside snooze \(counts)")
         m.handle(.undo)
         check(same(m.states, start) && m.setAside.count == 3 && m.ui.focus == .setAside(a) && m.ui.setAsideOpen, "undo: back in the list and focused")
         // left to the far end: done pending; Esc cancels, a second Esc closes
@@ -542,7 +542,7 @@ extension SelfCheck {
         m.onOpenURL = { opened.append($0) }
         m.onCountChange = { counts.append($0) }
         let all = TriageTab.allCases.map { m.entries($0).count }
-        check(all == [2, 6, 3, 2, 2] && m.totalCount == 15, "set-aside entries leave the tabs and the counts \(all)")
+        check(all == [2, 6, 2, 3, 2, 2] && m.totalCount == 17, "set-aside entries leave the tabs and the counts \(all)")
         check(m.allSetAside.map(\.key) == ["acme/web#1444", "acme/api#870", "acme/web#1431", "acme/infra#298", "acme/docs#205"], "set-aside order: tab, then display")
         check(m.allSetAside[0].reason == "Bot rebased it, nothing asked of you", "reason kept")
         m.selectTab(.mention)
@@ -557,7 +557,7 @@ extension SelfCheck {
         // overrule
         m.handle(.returnToTab)
         check(m.entries(.mention).contains { $0.key == "acme/infra#298" } && m.setAside.count == 2 && store.keys == ["acme/infra#298"], "R: back in its tab, saved")
-        check(m.totalCount == 16 && counts.last == 16 && m.toast?.text == "Back in \(TriageTab.mention.title)", "R: counts and toast")
+        check(m.totalCount == 18 && counts.last == 18 && m.toast?.text == "Back in \(TriageTab.mention.title)", "R: counts and toast")
         let again = aiModel(overrules: store).0
         check(again.entries(.mention).contains { $0.key == "acme/infra#298" }, "the overrule survives a restart")
         again.selectTab(.mention); again.select("acme/infra#298"); again.handle(.delete)
